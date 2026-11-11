@@ -15,10 +15,15 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
   const [users, setUsers] = useState(initialUsers);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingUser, setEditingUser] = useState<Profile | null>(null);
+  const [changingPasswordUser, setChangingPasswordUser] = useState<Profile | null>(null);
   const [newUser, setNewUser] = useState({ full_name: "", email: "", phone: "", role: "staff", password: "" });
   const [editData, setEditData] = useState({ full_name: "", phone: "", role: "staff", is_active: true });
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showNewPw, setShowNewPw] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // ── Add User ──────────────────────────────────────────────
   const handleAddUser = async () => {
     if (!newUser.full_name || !newUser.email || !newUser.password) {
       toast.error("Name, email and password are required");
@@ -37,10 +42,8 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
           role: newUser.role,
         }),
       });
-
       const result = await res.json();
       if (!res.ok) throw new Error(result.error || "Failed to create user");
-
       toast.success("New user added");
       setShowAddModal(false);
       setNewUser({ full_name: "", email: "", phone: "", role: "staff", password: "" });
@@ -52,6 +55,7 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
     }
   };
 
+  // ── Edit Info ─────────────────────────────────────────────
   const handleEditSave = async () => {
     if (!editingUser) return;
     setSaving(true);
@@ -69,6 +73,7 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
     }
   };
 
+  // ── Toggle Active ─────────────────────────────────────────
   const handleToggleActive = async (user: Profile) => {
     if (user.id === currentUserId) { toast.error("You cannot deactivate yourself"); return; }
     try {
@@ -83,8 +88,35 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
     }
   };
 
+  // ── Change Password ───────────────────────────────────────
+  const handleChangePassword = async () => {
+    if (!changingPasswordUser) return;
+    if (newPassword.length < 6) { toast.error("Password must be at least 6 characters"); return; }
+    if (newPassword !== confirmPassword) { toast.error("Passwords do not match"); return; }
+
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: changingPasswordUser.id, newPassword }),
+      });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || "Failed to change password");
+      toast.success(`${changingPasswordUser.full_name}-এর password পরিবর্তন হয়েছে`);
+      setChangingPasswordUser(null);
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to change password");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="max-w-5xl mx-auto space-y-5">
+      {/* Header */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-3">
           <Link href="/settings" className="p-2 hover:bg-slate-100 rounded-lg">
@@ -106,6 +138,7 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
         </button>
       </div>
 
+      {/* Table */}
       <div className="fcf-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="fcf-table">
@@ -153,14 +186,25 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
                   <td className="text-sm text-slate-500">{formatDate(u.created_at)}</td>
                   <td>
                     <div className="flex items-center gap-1">
+                      {/* Edit Info */}
                       <button
                         onClick={() => { setEditingUser(u); setEditData({ full_name: u.full_name, phone: u.phone || "", role: u.role, is_active: u.is_active }); }}
                         className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                        title="Edit">
+                        title="Edit Info">
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                         </svg>
                       </button>
+                      {/* Change Password */}
+                      <button
+                        onClick={() => { setChangingPasswordUser(u); setNewPassword(""); setConfirmPassword(""); setShowNewPw(false); }}
+                        className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                        title="Change Password">
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                        </svg>
+                      </button>
+                      {/* Activate / Deactivate */}
                       {u.id !== currentUserId && (
                         <button
                           onClick={() => handleToggleActive(u)}
@@ -182,7 +226,7 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
         </div>
       </div>
 
-      {/* Add User Modal */}
+      {/* ── Add User Modal ── */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md animate-fade-in">
@@ -217,13 +261,10 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
                 </select>
               </div>
               <div>
-                <label className="text-sm font-medium text-slate-700">Temporary Password *</label>
+                <label className="text-sm font-medium text-slate-700">Password *</label>
                 <input type="password" placeholder="At least 6 characters" value={newUser.password}
                   onChange={e => setNewUser({ ...newUser, password: e.target.value })}
                   className="mt-1 flex h-10 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-              </div>
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
-                <p className="text-xs text-amber-700">Staff can change the password on first login.</p>
               </div>
             </div>
             <div className="flex gap-3 p-5 pt-0">
@@ -236,7 +277,7 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
         </div>
       )}
 
-      {/* Edit Modal */}
+      {/* ── Edit Info Modal ── */}
       {editingUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md animate-fade-in">
@@ -274,6 +315,85 @@ export default function UsersClient({ users: initialUsers, currentUserId }: Prop
               <button onClick={() => setEditingUser(null)} className="flex-1 h-10 border border-slate-200 rounded-xl text-sm hover:bg-slate-50">Cancel</button>
               <button onClick={handleEditSave} disabled={saving} className="flex-1 h-10 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:opacity-50">
                 {saving ? "Updating..." : "Update"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Change Password Modal ── */}
+      {changingPasswordUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md animate-fade-in">
+            <div className="flex items-center justify-between p-5 border-b border-slate-100">
+              <div>
+                <h3 className="font-bold text-slate-900">Change Password</h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-bangla">{changingPasswordUser.full_name} — {changingPasswordUser.email}</p>
+              </div>
+              <button onClick={() => setChangingPasswordUser(null)} className="p-1.5 hover:bg-slate-100 rounded-lg">
+                <svg className="w-5 h-5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              {/* New Password */}
+              <div>
+                <label className="text-sm font-medium text-slate-700">New Password</label>
+                <div className="relative mt-1">
+                  <input
+                    type={showNewPw ? "text" : "password"}
+                    placeholder="At least 6 characters"
+                    value={newPassword}
+                    onChange={e => setNewPassword(e.target.value)}
+                    className="flex h-10 w-full rounded-lg border border-input bg-background px-3 pr-10 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  <button type="button" onClick={() => setShowNewPw(!showNewPw)}
+                    className="absolute inset-y-0 right-3 flex items-center text-slate-400 hover:text-slate-600">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      {showNewPw
+                        ? <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                        : <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></>
+                      }
+                    </svg>
+                  </button>
+                </div>
+              </div>
+              {/* Confirm Password */}
+              <div>
+                <label className="text-sm font-medium text-slate-700">Confirm Password</label>
+                <div className="relative mt-1">
+                  <input
+                    type="password"
+                    placeholder="Re-enter password"
+                    value={confirmPassword}
+                    onChange={e => setConfirmPassword(e.target.value)}
+                    className={`flex h-10 w-full rounded-lg border bg-background px-3 pr-10 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      confirmPassword && confirmPassword !== newPassword ? "border-red-400" :
+                      confirmPassword && confirmPassword === newPassword ? "border-green-400" : "border-input"
+                    }`}
+                  />
+                  {confirmPassword && (
+                    <div className="absolute inset-y-0 right-3 flex items-center">
+                      {confirmPassword === newPassword
+                        ? <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+                        : <svg className="w-4 h-4 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                      }
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                <p className="text-xs text-amber-700">এই user-এর বর্তমান password পরিবর্তন হয়ে যাবে।</p>
+              </div>
+            </div>
+            <div className="flex gap-3 p-5 pt-0">
+              <button onClick={() => setChangingPasswordUser(null)} className="flex-1 h-10 border border-slate-200 rounded-xl text-sm hover:bg-slate-50">Cancel</button>
+              <button
+                onClick={handleChangePassword}
+                disabled={saving || !newPassword || newPassword !== confirmPassword}
+                className="flex-1 h-10 bg-amber-500 text-white rounded-xl text-sm font-semibold hover:bg-amber-600 disabled:opacity-50">
+                {saving ? "Changing..." : "Change Password"}
               </button>
             </div>
           </div>
