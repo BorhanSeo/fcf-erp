@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { fetchAllRows } from "@/lib/fetchAll";
 import { formatCurrency, dhakaToday, dhakaDayStart, dhakaDayEnd, dhakaDate } from "@/lib/utils";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
 
@@ -31,7 +32,8 @@ type Tab = "daily" | "monthly" | "yearly" | "products" | "financial" | "staff";
 interface OrderRow { total_amount: number; subtotal: number; discount_amount: number; paid_amount: number; due_amount: number; status: string; created_at: string; }
 interface OrderItemRow { quantity: number; line_total: number; created_at: string; cost_price?: number | null; products: { purchase_price: number } | null; }
 interface PaymentRow { amount: number; kind?: string; payment_date: string; created_at: string; note?: string; }
-interface Props { todayOrders: OrderRow[]; monthOrders: OrderRow[]; yearOrders: OrderRow[]; monthOrderItems: OrderItemRow[]; yearOrderItems: OrderItemRow[]; todayPayments: PaymentRow[]; monthPayments: PaymentRow[]; yearPayments: PaymentRow[]; currentYear: number; currentMonth: number; }
+interface MonthlyPLRow { year: number; month: number; revenue: number; purchase_cost: number; gross_profit: number; collected: number; order_count: number; }
+interface Props { todayOrders: OrderRow[]; monthOrders: OrderRow[]; monthlyPL: MonthlyPLRow[]; monthOrderItems: OrderItemRow[]; todayPayments: PaymentRow[]; monthPayments: PaymentRow[]; currentYear: number; currentMonth: number; }
 
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 const MONTHS_SHORT = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -46,7 +48,7 @@ function StatCard({ label, value, sub, color = "text-slate-900" }: { label: stri
   );
 }
 
-export default function ReportsClient({ todayOrders, monthOrders: initialMonthOrders, yearOrders, monthOrderItems: initialMonthOrderItems, yearOrderItems, todayPayments, monthPayments, yearPayments, currentYear, currentMonth }: Props) {
+export default function ReportsClient({ todayOrders, monthOrders: initialMonthOrders, monthlyPL, monthOrderItems: initialMonthOrderItems, todayPayments, monthPayments, currentYear, currentMonth }: Props) {
   const [activeTab, setActiveTab] = useState<Tab>("daily");
   const [selectedDate, setSelectedDate] = useState(dhakaToday());
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
@@ -100,21 +102,21 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const monthEnd = `${nextYear}-${String(nextMonth).padStart(2, "0")}-01`;
 
       // Step 1: Fetch non-cancelled orders (with IDs for filtering items)
-      const [{ data: ordersData }, { data: allItemsData }, { data: paymentsData }] = await Promise.all([
-        supabase.from("orders")
+      const [ordersData, allItemsData, paymentsData] = await Promise.all([
+        fetchAllRows((a, b) => supabase.from("orders")
           .select("id, total_amount, subtotal, discount_amount, paid_amount, due_amount, status, created_at")
           .gte("created_at", dhakaDayStart(monthStart))
           .lt("created_at", dhakaDayStart(monthEnd))
-          .neq("status", "cancelled"),
-        supabase.from("order_items")
+          .neq("status", "cancelled").order("id").range(a, b)),
+        fetchAllRows((a, b) => supabase.from("order_items")
           .select("order_id, quantity, line_total, cost_price, created_at, products(purchase_price)")
           .gte("created_at", dhakaDayStart(monthStart))
-          .lt("created_at", dhakaDayStart(monthEnd)),
-        supabase.from("payments")
+          .lt("created_at", dhakaDayStart(monthEnd)).order("id").range(a, b)),
+        fetchAllRows((a, b) => supabase.from("payments")
           .select("amount, kind, payment_date, created_at, note, payment_number, customers(name)")
           .eq("status", "active")
           .gte("payment_date", monthStart)
-          .lt("payment_date", monthEnd),
+          .lt("payment_date", monthEnd).order("id").range(a, b)),
       ]);
 
       // Step 2: Filter order_items to only include non-cancelled orders
@@ -139,10 +141,12 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
   const monthDue = calcDue(mOrders);
   const monthPaymentTotal = calcPayments(mPayments);
 
-  const yearSubtotal = calcSubtotal(yearOrders);
-  const yearRevenue = calcSales(yearOrders);
-  const yearCost = calcCOGS(yearOrderItems);
-  const yearProfit = yearSubtotal - yearCost;
+  // Yearly figures are summed by the database per month (works no matter how many orders)
+  const plOfYear = monthlyPL.filter(r => Number(r.year) === selectedYear);
+  const yearRevenue = plOfYear.reduce((s, r) => s + Number(r.revenue), 0);
+  const yearCost = plOfYear.reduce((s, r) => s + Number(r.purchase_cost), 0);
+  const yearProfit = yearRevenue - yearCost;
+  const yearOrderCount = plOfYear.reduce((s, r) => s + Number(r.order_count), 0);
 
   const dailyChartData = (() => {
     const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
@@ -155,23 +159,21 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
   })();
 
   const yearlyChartData = MONTHS_SHORT.map((m, i) => {
-    const mStr = `${selectedYear}-${String(i + 1).padStart(2, "0")}`;
-    const mOrds = yearOrders.filter(o => dhakaDate(o.created_at).startsWith(mStr));
-    const mItems = yearOrderItems.filter(item => dhakaDate(item.created_at).startsWith(mStr));
-    const rev = calcSubtotal(mOrds);
-    const cost = calcCOGS(mItems);
-    return { Month: m, Sales: rev, COGS: cost, Profit: Math.max(0, rev - cost), Collected: calcOrderCollected(mOrds) };
+    const r = plOfYear.find(x => Number(x.month) === i + 1);
+    const rev = Number(r?.revenue || 0);
+    const cost = Number(r?.purchase_cost || 0);
+    return { Month: m, Sales: rev, COGS: cost, Profit: rev - cost, Collected: Number(r?.collected || 0) };
   });
 
   const fetchDateOrders = async () => {
     setLoading(true);
     try {
       const supabase = createClient();
-      const [ { data: oData }, { data: pData } ] = await Promise.all([
-        supabase.from("orders").select("id, total_amount, subtotal, discount_amount, paid_amount, due_amount, status, created_at")
-          .gte("created_at", dhakaDayStart(selectedDate)).lt("created_at", dhakaDayEnd(selectedDate)).neq("status", "cancelled"),
-        supabase.from("payments").select("amount, kind, payment_date, created_at, note, payment_number, customers(name)")
-          .eq("status", "active").eq("payment_date", selectedDate)
+      const [ oData, pData ] = await Promise.all([
+        fetchAllRows((a, b) => supabase.from("orders").select("id, total_amount, subtotal, discount_amount, paid_amount, due_amount, status, created_at")
+          .gte("created_at", dhakaDayStart(selectedDate)).lt("created_at", dhakaDayEnd(selectedDate)).neq("status", "cancelled").order("id").range(a, b)),
+        fetchAllRows((a, b) => supabase.from("payments").select("amount, kind, payment_date, created_at, note, payment_number, customers(name)")
+          .eq("status", "active").eq("payment_date", selectedDate).order("id").range(a, b))
       ]);
       setDateOrders(oData || []);
       setDatePayments(pData || []);
@@ -183,11 +185,11 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
     try {
       const supabase = createClient();
       // Fetch non-cancelled order IDs and all items in parallel
-      const [{ data: validOrders }, { data: allItems }] = await Promise.all([
-        supabase.from("orders").select("id").gte("created_at", dhakaDayStart(prodDateFrom)).lt("created_at", dhakaDayEnd(prodDateTo)).neq("status", "cancelled"),
-        supabase.from("order_items")
+      const [validOrders, allItems] = await Promise.all([
+        fetchAllRows((a, b) => supabase.from("orders").select("id").gte("created_at", dhakaDayStart(prodDateFrom)).lt("created_at", dhakaDayEnd(prodDateTo)).neq("status", "cancelled").order("id").range(a, b)),
+        fetchAllRows((a, b) => supabase.from("order_items")
           .select("order_id, quantity, unit_price, line_total, cost_price, products(id, name, product_code, subject, purchase_price)")
-          .gte("created_at", dhakaDayStart(prodDateFrom)).lt("created_at", dhakaDayEnd(prodDateTo)),
+          .gte("created_at", dhakaDayStart(prodDateFrom)).lt("created_at", dhakaDayEnd(prodDateTo)).order("id").range(a, b)),
       ]);
       const validIds = new Set((validOrders || []).map((o: any) => o.id));
       const items = (allItems || []).filter((item: any) => validIds.has(item.order_id));
@@ -214,21 +216,21 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const fromTs = dhakaDayStart(finDateFrom);
       const toTs = dhakaDayEnd(finDateTo);
 
-      const [{ data: orders }, { data: allOrderItems }, { data: payments }, { data: expensesData }] = await Promise.all([
-        supabase.from("orders")
+      const [orders, allOrderItems, payments, expensesData] = await Promise.all([
+        fetchAllRows((a, b) => supabase.from("orders")
           .select("id, total_amount, paid_amount, due_amount, status, created_at")
           .gte("created_at", fromTs).lt("created_at", toTs)
-          .neq("status", "cancelled"),
-        supabase.from("order_items")
+          .neq("status", "cancelled").order("id").range(a, b)),
+        fetchAllRows((a, b) => supabase.from("order_items")
           .select("order_id, quantity, line_total, cost_price, products(purchase_price)")
-          .gte("created_at", fromTs).lt("created_at", toTs),
-        supabase.from("payments")
+          .gte("created_at", fromTs).lt("created_at", toTs).order("id").range(a, b)),
+        fetchAllRows((a, b) => supabase.from("payments")
           .select("amount, kind")
           .eq("status", "active")
-          .gte("payment_date", finDateFrom).lte("payment_date", finDateTo),
-        supabase.from("expenses")
+          .gte("payment_date", finDateFrom).lte("payment_date", finDateTo).order("id").range(a, b)),
+        fetchAllRows((a, b) => supabase.from("expenses")
           .select("category, amount")
-          .gte("expense_date", finDateFrom).lte("expense_date", finDateTo),
+          .gte("expense_date", finDateFrom).lte("expense_date", finDateTo).order("id").range(a, b)),
       ]);
 
       // Filter order_items to exclude cancelled orders
@@ -315,12 +317,12 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const fromDate = from ?? staffDateFrom;
       const toDate = to ?? staffDateTo;
       // Fetch all non-cancelled orders with created_by + profile info
-      const { data: orders } = await supabase
+      const orders = await fetchAllRows((a, b) => supabase
         .from("orders")
         .select("id, total_amount, subtotal, discount_amount, paid_amount, due_amount, status, created_at, created_by, profiles(id, full_name, email, role)")
         .gte("created_at", dhakaDayStart(fromDate))
         .lt("created_at", dhakaDayEnd(toDate))
-        .neq("status", "cancelled");
+        .neq("status", "cancelled").order("id").range(a, b));
 
       // Group by staff
       const map: Record<string, any> = {};
@@ -618,7 +620,7 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
             </select>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <StatCard label="Annual Sales" value={formatCurrency(yearRevenue)} color="text-blue-600" sub={`${yearOrders.length} orders`} />
+            <StatCard label="Annual Sales" value={formatCurrency(yearRevenue)} color="text-blue-600" sub={`${yearOrderCount} orders`} />
             <StatCard label="Annual COGS" value={formatCurrency(yearCost)} color="text-orange-600" sub="qty sold × buy price" />
             <StatCard label="Annual Gross Profit" value={formatCurrency(yearProfit)} color={yearProfit >= 0 ? "text-green-600" : "text-red-600"} />
           </div>
