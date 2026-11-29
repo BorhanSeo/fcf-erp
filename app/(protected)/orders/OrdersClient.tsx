@@ -101,33 +101,12 @@ export default function OrdersClient({ initialOrders, totalCount, profile }: Ord
     setSaving(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
-      
-      // 1. We no longer use the payments table for customers. All payment info is stored in orders.
-      // Payment history will be generated directly from the orders table.
-
-      // 2. Customer total_due is now automatically handled by the database trigger sync_customer_totals
-
-      // 3. Update Order
-      const newPaid = payModal.current_paid + amount;
-      const newDue = payModal.current_total - newPaid;
-      // Determine new payment method status based on due amount
-      let newMethod = "partial";
-      if (newDue <= 0) {
-          newMethod = payData.method; // "cash", "bkash", etc if fully paid now
-      } else if (newPaid > 0) {
-          newMethod = "partial";
-      } else {
-          newMethod = "due";
-      }
-
-      const { error: orderError } = await supabase.from("orders").update({
-        paid_amount: newPaid,
-        due_amount: newDue,
-        payment_method: newMethod
-      }).eq("id", payModal.id);
-      
-      if (orderError) throw orderError;
+      // Creates a payment record and updates the order + customer due together
+      const { error: orderError } = await supabase.rpc("fcf_receive_order_payment", {
+        p_order_id: payModal.id, p_amount: amount, p_discount: 0,
+        p_method: payData.method, p_date: payData.date || null, p_note: (payData as any).note || null,
+      });
+      if (orderError) throw new Error(orderError.message);
 
       toast.success(`Payment recorded: ${formatCurrency(amount)}`);
       setPayModal(null);

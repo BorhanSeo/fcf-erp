@@ -39,6 +39,7 @@ export default function NewOrderClient({ customers, products, userId }: Props) {
   const [orderDiscount, setOrderDiscount] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "due" | "partial">("cash");
   const [paidAmount, setPaidAmount] = useState(0);
+  const [moneyMethod, setMoneyMethod] = useState("cash");
   const [note, setNote] = useState("");
 
   const subtotal = items.reduce((s, i) => s + i.line_total, 0);
@@ -71,68 +72,20 @@ export default function NewOrderClient({ customers, products, userId }: Props) {
     setLoading(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
-
-      // Get next order number safely using max existing number instead of count
-      const { data: lastOrder } = await supabase
-        .from("orders")
-        .select("order_number")
-        .like("order_number", `ORD-${year}-%`)
-        .order("order_number", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      let nextNum = 1;
-      if (lastOrder && lastOrder.order_number) {
-        const parts = lastOrder.order_number.split("-");
-        const lastNum = parseInt(parts[2], 10);
-        if (!isNaN(lastNum)) nextNum = lastNum + 1;
-      }
-
-      const orderNumber = `ORD-${year}-${String(nextNum).padStart(4, "0")}`;
-
-      // Insert order
-      const { data: order, error: orderErr } = await supabase
-        .from("orders")
-        .insert({
-          order_number: orderNumber,
+      // Order, items, initial payment, invoice and stock are saved together by the database (all-or-nothing)
+      const { data, error } = await supabase.rpc("fcf_create_order", {
+        p: {
           customer_id: selectedCustomer.id,
           status: "pending",
-          payment_method: paymentMethod,
-          subtotal,
           discount_amount: orderDiscount,
-          total_amount: totalAmount,
-          paid_amount: paymentMethod === "cash" ? totalAmount : paidAmount,
-          due_amount: paymentMethod === "cash" ? 0 : dueAmount,
+          paid_amount: paymentMethod === "cash" ? totalAmount : paymentMethod === "due" ? 0 : paidAmount,
+          money_method: moneyMethod,
           note: note || null,
-          created_by: userId,
-        })
-        .select()
-        .single();
-
-      if (orderErr) {
-        console.error("Order insert error:", orderErr);
-        throw new Error(orderErr.message || "Order insert failed");
-      }
-
-      // Insert order items
-      const { error: itemsErr } = await supabase.from("order_items").insert(
-        items.map((i) => ({
-          order_id: order.id,
-          product_id: i.product_id,
-          quantity: i.quantity,
-          unit_price: i.unit_price,
-          discount: i.discount,
-          line_total: i.line_total,
-        }))
-      );
-      if (itemsErr) {
-        console.error("Order items error:", itemsErr);
-        throw new Error(itemsErr.message || "Order items insert failed");
-      }
-
-      // Invoice + customer totals + stock are all handled by DB triggers.
-      // Stock deducts only when status → 'delivered' (fcf_order_stock_sync).
+          items: items.map((i) => ({ product_id: i.product_id, quantity: i.quantity, unit_price: i.unit_price, discount: i.discount })),
+        },
+      });
+      if (error) throw new Error(error.message);
+      const order = data as { id: string; order_number: string };
 
       localStorage.removeItem("fcf_order_draft");
       toast.success("Order created successfully! 🎉");
@@ -176,6 +129,8 @@ export default function NewOrderClient({ customers, products, userId }: Props) {
 
       {/* Step 3 — Payment */}
       <PaymentSection
+        moneyMethod={moneyMethod}
+        setMoneyMethod={setMoneyMethod}
         subtotal={subtotal}
         orderDiscount={orderDiscount}
         setOrderDiscount={setOrderDiscount}

@@ -58,6 +58,7 @@ export default function EditOrderClient({ order, customers, products, userId }: 
   const [orderDiscount, setOrderDiscount] = useState(Number(order.discount_amount) || 0);
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "due" | "partial">(order.payment_method);
   const [paidAmount, setPaidAmount] = useState(Number(order.paid_amount) || 0);
+  const [moneyMethod, setMoneyMethod] = useState("cash");
   const [note, setNote] = useState(order.note || "");
 
   const subtotal = items.reduce((s, i) => s + i.line_total, 0);
@@ -101,68 +102,20 @@ export default function EditOrderClient({ order, customers, products, userId }: 
     setLoading(true);
     try {
       const supabase = createClient();
-      const isDelivered = order.status === "delivered";
-
-      // 1. If delivered, temporarily mark order as 'confirmed' to let DB triggers revert stock
-      if (isDelivered) {
-        const { error: statusErr } = await supabase
-          .from("orders")
-          .update({ status: "confirmed" })
-          .eq("id", order.id);
-        if (statusErr) throw statusErr;
-      }
-
-      // 2. Delete old order items
-      const { error: deleteErr } = await supabase
-        .from("order_items")
-        .delete()
-        .eq("order_id", order.id);
-      if (deleteErr) throw deleteErr;
-
-      // 3. Insert new order items
-      const { error: itemsErr } = await supabase.from("order_items").insert(
-        items.map((i) => ({
-          order_id: order.id,
-          product_id: i.product_id,
-          quantity: i.quantity,
-          unit_price: i.unit_price,
-          discount: i.discount,
-          line_total: i.line_total,
-        }))
-      );
-      if (itemsErr) throw itemsErr;
-
-      // 4. Update the order fields
-      const finalPaid = paymentMethod === "cash" ? totalAmount : paidAmount;
-      const finalDue = paymentMethod === "cash" ? 0 : dueAmount;
-
-      const { error: orderErr } = await supabase
-        .from("orders")
-        .update({
+      // Items, stock, payment difference (new payment or refund), invoice and customer totals
+      // are all updated together by the database (all-or-nothing)
+      const { error } = await supabase.rpc("fcf_update_order", {
+        p_order_id: order.id,
+        p: {
           customer_id: selectedCustomer.id,
-          status: isDelivered ? "delivered" : order.status,
-          payment_method: paymentMethod,
-          subtotal,
           discount_amount: orderDiscount,
-          total_amount: totalAmount,
-          paid_amount: finalPaid,
-          due_amount: finalDue,
           note: note || null,
-        })
-        .eq("id", order.id);
-
-      if (orderErr) throw orderErr;
-
-      // 5. Keep invoices table in sync
-      await supabase
-        .from("invoices")
-        .update({
-          customer_id: selectedCustomer.id,
-          total_amount: totalAmount,
-          paid_amount: finalPaid,
-          due_amount: finalDue
-        })
-        .eq("order_id", order.id);
+          paid_amount: paymentMethod === "cash" ? totalAmount : paymentMethod === "due" ? 0 : paidAmount,
+          money_method: moneyMethod,
+          items: items.map((i) => ({ product_id: i.product_id, quantity: i.quantity, unit_price: i.unit_price, discount: i.discount })),
+        },
+      });
+      if (error) throw new Error(error.message);
 
       toast.success("Order updated successfully! 🎉");
       router.push(`/orders/${order.id}`);
@@ -204,6 +157,9 @@ export default function EditOrderClient({ order, customers, products, userId }: 
 
       {/* Step 3 — Payment */}
       <PaymentSection
+        moneyMethod={moneyMethod}
+        setMoneyMethod={setMoneyMethod}
+        paidLabel="মোট পরিশোধিত (কম দিলে পার্থক্য ফেরত হিসেবে লেখা হবে)"
         subtotal={subtotal}
         orderDiscount={orderDiscount}
         setOrderDiscount={setOrderDiscount}

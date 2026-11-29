@@ -111,37 +111,11 @@ export default function PurchasesClient({ initialPurchases, totalCount, supplier
     setSaving(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
-      
-      const { count } = await supabase.from("supplier_payments").select("*", { count: "exact", head: true }).like("payment_number", `SPAY-${year}-%`);
-      const paymentNumber = `SPAY-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
-      
-      const { error: paymentError } = await supabase.from("supplier_payments").insert({
-        payment_number: paymentNumber, supplier_id: payModal.supplier_id, amount,
-        payment_method: payData.method, payment_date: payData.date,
-        note: payData.note || null, created_by: (await supabase.auth.getUser()).data.user?.id,
+      const { error: paymentError } = await supabase.rpc("fcf_receive_supplier_payment", {
+        p_supplier_id: payModal.supplier_id, p_purchase_id: payModal.id, p_amount: amount,
+        p_method: payData.method, p_date: payData.date, p_note: payData.note || null,
       });
-      if (paymentError) throw paymentError;
-
-      const { data: supplier } = await supabase.from("suppliers").select("total_due").eq("id", payModal.supplier_id).single();
-      if (supplier) {
-        await supabase.from("suppliers").update({ total_due: Math.max(0, supplier.total_due - amount) }).eq("id", payModal.supplier_id);
-      }
-
-      const newPaid = payModal.current_paid + amount;
-      const newDue = payModal.current_total - newPaid;
-      let newMethod = "partial";
-      if (newDue <= 0) newMethod = payData.method;
-      else if (newPaid > 0) newMethod = "partial";
-      else newMethod = "due";
-
-      const { error: purchaseError } = await supabase.from("purchases").update({
-        paid_amount: newPaid,
-        due_amount: newDue,
-        payment_method: newMethod
-      }).eq("id", payModal.id);
-      
-      if (purchaseError) throw purchaseError;
+      if (paymentError) throw new Error(paymentError.message);
 
       toast.success(`Payment recorded: ${formatCurrency(amount)}`);
       setPayModal(null);

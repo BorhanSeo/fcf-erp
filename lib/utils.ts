@@ -129,3 +129,26 @@ export function numberToBangla(num: number): string {
     .map((d) => (isNaN(parseInt(d)) ? d : banglaDigits[parseInt(d)]))
     .join("");
 }
+
+// ── Bangladesh time (UTC+6) date helpers for reports ──────────
+// Today's date in Bangladesh as YYYY-MM-DD
+export function dhakaToday(): string {
+  return new Date(Date.now() + 6 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+// Start of a Bangladesh calendar day (YYYY-MM-DD) as a timestamp filter value
+export function dhakaDayStart(date: string): string {
+  return `${date}T00:00:00+06:00`;
+}
+
+// Start of the Bangladesh day AFTER `date` (use with .lt for an inclusive end date)
+export function dhakaDayEnd(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return `${d.toISOString().slice(0, 10)}T00:00:00+06:00`;
+}
+
+// Bangladesh calendar date (YYYY-MM-DD) of a stored timestamp
+export function dhakaDate(ts: string): string {
+  return new Date(new Date(ts).getTime() + 6 * 3600 * 1000).toISOString().slice(0, 10);
+}

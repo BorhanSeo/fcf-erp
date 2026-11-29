@@ -21,7 +21,7 @@ interface OrderRow {
 interface Props {
   customer: Customer;
   orders: OrderRow[];
-  payments: any[]; // Kept for interface compatibility but ignored
+  payments: any[]; // from the payments ledger (receipts, refunds, voided entries)
   profile: Profile;
 }
 
@@ -47,20 +47,11 @@ export default function CustomerProfileClient({ customer, orders, payments, prof
   const totalOrders = orders.length;
   const totalRevenue = orders.reduce((s, o) => s + o.total_amount, 0);
 
-  // Derive unified payments directly from active orders
-  const unifiedPayments = orders
-    .filter(o => o.paid_amount > 0)
-    .map(o => ({
-      id: o.id,
-      payment_number: o.order_number, // display order number as reference
-      amount: o.paid_amount,
-      payment_method: o.payment_method,
-      payment_date: o.created_at,
-      note: o.note ? `Order: ${o.order_number} - ${o.note}` : `Payment for Order ${o.order_number}`,
-      isOrder: true,
-    }));
-
-  const totalPaid = unifiedPayments.reduce((s, p) => s + p.amount, 0);
+  // Payment history comes from the payments ledger
+  const unifiedPayments = payments;
+  const totalPaid = payments
+    .filter((p: any) => p.status === "active")
+    .reduce((s: number, p: any) => s + (p.kind === "refund" ? -1 : 1) * Number(p.amount), 0);
 
   // Ledger: derived purely from orders
   const ledgerItems = orders.map(o => ({
@@ -294,16 +285,24 @@ export default function CustomerProfileClient({ customer, orders, payments, prof
               <tbody>
                 {unifiedPayments.length === 0
                   ? <tr><td colSpan={5} className="text-center py-8 text-slate-400">No payments recorded</td></tr>
-                  : unifiedPayments.map(p => (
-                    <tr key={p.id}>
+                  : unifiedPayments.map((p: any) => (
+                    <tr key={p.id} className={p.status === "void" ? "opacity-50" : ""}>
                       <td className="text-sm font-mono text-slate-600">
-                        <Link href={`/orders/${p.id}`} className="text-blue-600 hover:underline">{p.payment_number}</Link>
-                        <span className="block mt-1 px-1.5 py-0.5 bg-blue-50 text-blue-600 text-[10px] rounded border border-blue-100 font-medium tracking-wide w-fit">ORDER PAYMENT</span>
+                        {p.payment_number}
+                        {p.order_id && p.orders?.order_number && (
+                          <Link href={`/orders/${p.order_id}`} className="block text-blue-600 hover:underline text-xs">{p.orders.order_number}</Link>
+                        )}
                       </td>
                       <td className="text-sm">{formatDate(p.payment_date)}</td>
                       <td><span className="text-xs bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full">{METHOD_LABELS[p.payment_method] || p.payment_method}</span></td>
-                      <td className="text-right font-bold text-green-700">{formatCurrency(p.amount)}</td>
-                      <td className="text-sm text-slate-400">{p.note || "—"}</td>
+                      <td className={`text-right font-bold ${p.kind === "refund" ? "text-red-600" : "text-green-700"} ${p.status === "void" ? "line-through" : ""}`}>
+                        {p.kind === "refund" ? "−" : ""}{formatCurrency(p.amount)}
+                      </td>
+                      <td className="text-sm text-slate-400">
+                        {p.kind === "refund" && <span className="mr-1 px-1.5 py-0.5 bg-red-50 text-red-600 text-[10px] rounded">ফেরত</span>}
+                        {p.status === "void" && <span className="mr-1 px-1.5 py-0.5 bg-slate-100 text-slate-600 text-[10px] rounded">বাতিল: {p.void_reason}</span>}
+                        {p.note || "—"}
+                      </td>
                     </tr>
                   ))}
               </tbody>

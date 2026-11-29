@@ -45,18 +45,16 @@ export default function StockAdjustModal({ product, userId, onClose, onDone }: P
     setSaving(true);
     try {
       const supabase = createClient();
-      const { error: movErr } = await supabase.from("stock_movements").insert({
-        product_id: product.id, movement_type: adjustType, quantity,
-        stock_before: product.stock_quantity, stock_after: newStock,
-        note: finalReason, created_by: userId,
+      // Stock change + history entry are saved together (never below zero)
+      const { data, error } = await supabase.rpc("fcf_adjust_stock", {
+        p_product_id: product.id, p_type: adjustType, p_qty: quantity, p_reason: finalReason,
       });
-      if (movErr) throw movErr;
-      const { error: updErr } = await supabase.from("products").update({ stock_quantity: newStock }).eq("id", product.id);
-      if (updErr) throw updErr;
-      toast.success(`Stock updated: ${product.stock_quantity} → ${newStock}`);
-      onDone(product.id, newStock);
-    } catch {
-      toast.error("Failed to update stock");
+      if (error) throw new Error(error.message);
+      const savedStock = Number(data);
+      toast.success(`Stock updated: ${product.stock_quantity} → ${savedStock}`);
+      onDone(product.id, savedStock);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to update stock");
     } finally { setSaving(false); }
   };
 

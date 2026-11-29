@@ -83,54 +83,20 @@ export default function NewPurchaseClient({ suppliers, products, userId }: Props
     setLoading(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
-      const { count } = await supabase.from("purchases").select("*", { count: "exact", head: true }).like("purchase_number", `PUR-${year}-%`);
-      const purchaseNumber = `PUR-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
-
-      const finalPaid = paymentMethod === "cash" ? totalAmount : paidAmount;
-      const finalDue = Math.max(0, totalAmount - finalPaid);
-
-      const { data: purchase, error: pErr } = await supabase
-        .from("purchases")
-        .insert({
-          purchase_number: purchaseNumber,
+      // Purchase, items, stock increase, average cost and supplier balance are saved together by the database
+      const finalPaid = paymentMethod === "cash" ? totalAmount : paymentMethod === "due" ? 0 : paidAmount;
+      const { data, error } = await supabase.rpc("fcf_create_purchase", {
+        p: {
           supplier_id: selectedSupplier.id,
-          status: "received",
-          payment_method: paymentMethod,
-          total_amount: totalAmount,
-          paid_amount: finalPaid,
-          due_amount: finalDue,
           purchase_date: purchaseDate,
           note: note || null,
-          created_by: userId,
-        })
-        .select().single();
-
-      if (pErr) throw pErr;
-
-      const { error: iErr } = await supabase.from("purchase_items").insert(
-        items.map(i => ({
-          purchase_id: purchase.id,
-          product_id: i.product_id,
-          quantity: i.quantity,
-          unit_price: i.unit_price,
-          line_total: i.line_total,
-        }))
-      );
-      if (iErr) throw iErr;
-
-      // ✅ Update supplier balance dynamically
-      const { data: latestSupplier } = await supabase
-        .from("suppliers")
-        .select("total_due")
-        .eq("id", selectedSupplier.id)
-        .single();
-
-      if (latestSupplier && finalDue > 0) {
-        await supabase.from("suppliers").update({
-          total_due: (latestSupplier.total_due || 0) + finalDue,
-        }).eq("id", selectedSupplier.id);
-      }
+          paid_amount: finalPaid,
+          money_method: "cash",
+          items: items.map(i => ({ product_id: i.product_id, quantity: i.quantity, unit_price: i.unit_price })),
+        },
+      });
+      if (error) throw new Error(error.message);
+      const purchase = data as { id: string; purchase_number: string };
 
       toast.success("Purchase recorded successfully! 🎉");
       router.push(`/purchases/${purchase.id}`);

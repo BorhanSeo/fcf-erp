@@ -10,13 +10,14 @@ import { toast } from "sonner";
 
 type Tab = "customer_due" | "supplier_due" | "history";
 
-interface CustomerDue { id: string; name: string; phone: string; area: string | null; total_due: number; }
+interface CustomerDue { id: string; name: string; phone: string; area: string | null; total_due: number; credit_balance: number; }
 interface SupplierDue { id: string; name: string; company: string | null; phone: string; total_due: number; }
-interface CustomerPayment { id: string; amount: number; payment_method: string; payment_date: string; note?: string; customers: { name: string; phone: string } | null; isOrder?: boolean; orderNumber?: string; }
-interface SupplierPayment { id: string; amount: number; payment_method: string; payment_date: string; note?: string; suppliers: { name: string } | null; }
+interface CustomerPayment { id: string; payment_number: string; amount: number; kind: "receipt" | "refund"; status: "active" | "void"; void_reason?: string | null; payment_method: string; payment_date: string; note?: string; order_id?: string | null; customers: { name: string; phone: string } | null; orders?: { order_number: string } | null; }
+interface SupplierPayment { id: string; amount: number; status: "active" | "void"; payment_method: string; payment_date: string; note?: string; suppliers: { name: string } | null; }
 
 interface Props {
   customersWithDue: CustomerDue[];
+  customersWithCredit: CustomerDue[];
   suppliersWithDue: SupplierDue[];
   recentCustomerPayments: CustomerPayment[];
   recentSupplierPayments: SupplierPayment[];
@@ -30,7 +31,7 @@ interface Props {
 const METHODS: Record<string, string> = { cash: "Cash", bkash: "bKash", nagad: "Nagad", bank: "Bank" };
 
 export default function PaymentsClient({
-  customersWithDue, suppliersWithDue, recentCustomerPayments, recentSupplierPayments,
+  customersWithDue, customersWithCredit, suppliersWithDue, recentCustomerPayments, recentSupplierPayments,
   totalCustomerDue, totalSupplierDue, todayTotal, monthTotal, profile,
 }: Props) {
   const router = useRouter();
@@ -52,46 +53,54 @@ export default function PaymentsClient({
     setSaving(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
       if (payModal.type === "customer") {
-        const { count } = await supabase.from("payments").select("*", { count: "exact", head: true }).like("payment_number", `PAY-${year}-%`);
-        const paymentNumber = `PAY-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
-        const { error } = await supabase.from("payments").insert({
-          payment_number: paymentNumber, customer_id: payModal.id, amount,
-          payment_method: payData.method, payment_date: payData.date,
-          note: payData.note || null, created_by: profile.id,
+        // Applied to this customer's oldest unpaid orders first; any extra stays as customer credit
+        const { data, error } = await supabase.rpc("fcf_receive_customer_payment", {
+          p_customer_id: payModal.id, p_amount: amount, p_method: payData.method, p_date: payData.date, p_note: payData.note || null,
         });
-        if (error) throw error;
-        await supabase.from("customers").update({ total_due: Math.max(0, payModal.due - amount) }).eq("id", payModal.id);
+        if (error) throw new Error(error.message);
+        const credit = Number((data as any)?.credit || 0);
+        if (credit > 0) toast.info(`${formatCurrency(credit)} বাকির চেয়ে বেশি — কাস্টমারের অগ্রিম হিসেবে রাখা হলো`);
       } else {
-        const { count } = await supabase.from("supplier_payments").select("*", { count: "exact", head: true }).like("payment_number", `SPAY-${year}-%`);
-        const paymentNumber = `SPAY-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
-        const { error } = await supabase.from("supplier_payments").insert({
-          payment_number: paymentNumber, supplier_id: payModal.id, amount,
-          payment_method: payData.method, payment_date: payData.date,
-          note: payData.note || null, created_by: profile.id,
+        const { error } = await supabase.rpc("fcf_receive_supplier_payment", {
+          p_supplier_id: payModal.id, p_purchase_id: null, p_amount: amount, p_method: payData.method, p_date: payData.date, p_note: payData.note || null,
         });
-        if (error) throw error;
-        await supabase.from("suppliers").update({ total_due: Math.max(0, payModal.due - amount) }).eq("id", payModal.id);
+        if (error) throw new Error(error.message);
       }
       toast.success(`Payment recorded: ${formatCurrency(amount)}`);
       setPayModal(null);
       router.refresh();
-    } catch { toast.error("Failed to record payment"); }
+    } catch (err: any) { toast.error(err?.message || "Failed to record payment"); }
     finally { setSaving(false); }
   };
 
-  const handleDelete = async (type: "customer" | "supplier", id: string) => {
-    if (!confirm("Are you sure you want to delete this payment record? This will NOT restore customer due automatically.")) return;
+  // Payments are never deleted — they are voided with a reason (kept in history, due is restored automatically)
+  const handleVoid = async (type: "customer" | "supplier", id: string) => {
+    const reason = prompt("পেমেন্ট বাতিলের কারণ লিখুন (যেমন: ভুল এন্ট্রি, টাকা আসেনি):");
+    if (!reason || !reason.trim()) return;
     try {
       const supabase = createClient();
-      const table = type === "customer" ? "payments" : "supplier_payments";
-      const { error } = await supabase.from(table).delete().eq("id", id);
-      if (error) throw error;
-      toast.success("Payment deleted");
+      const { error } = type === "customer"
+        ? await supabase.rpc("fcf_void_payment", { p_payment_id: id, p_reason: reason.trim() })
+        : await supabase.rpc("fcf_void_supplier_payment", { p_payment_id: id, p_reason: reason.trim() });
+      if (error) throw new Error(error.message);
+      toast.success("Payment voided");
       router.refresh();
-    } catch {
-      toast.error("Failed to delete");
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to void payment");
+    }
+  };
+
+  const handleApplyCredit = async (customerId: string) => {
+    if (!confirm("এই কাস্টমারের অগ্রিম টাকা তার পুরনো বাকি অর্ডারগুলোতে জমা করবেন?")) return;
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase.rpc("fcf_apply_customer_credit", { p_customer_id: customerId });
+      if (error) throw new Error(error.message);
+      toast.success(`${formatCurrency(Number(data))} বাকিতে জমা হলো`);
+      router.refresh();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to apply credit");
     }
   };
 
@@ -175,7 +184,11 @@ export default function PaymentsClient({
                       <td className="text-sm text-slate-600">{c.phone}</td>
                       <td className="text-sm text-slate-400">{c.area || "—"}</td>
                       <td className="text-right"><span className="text-red-600 font-bold">{formatCurrency(c.total_due)}</span></td>
-                      <td>
+                      <td className="flex gap-2">
+                        <button onClick={() => openPayModal("customer", c.id, c.name, c.total_due)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-green-50 text-green-700 text-xs font-semibold rounded-lg hover:bg-green-100 transition-colors">
+                          Receive Payment
+                        </button>
                         <Link href={`/orders?search=${encodeURIComponent(c.phone)}`}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 text-xs font-semibold rounded-lg hover:bg-blue-100 transition-colors">
                           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
@@ -195,6 +208,36 @@ export default function PaymentsClient({
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {activeTab === "customer_due" && customersWithCredit.length > 0 && (
+        <div className="fcf-card overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100">
+            <h3 className="font-semibold text-slate-800">কাস্টমারের অগ্রিম / অপ্রয়োগকৃত টাকা</h3>
+            <p className="text-xs text-slate-500 mt-0.5">এই টাকা পাওয়া গেছে কিন্তু কোনো অর্ডারে জমা হয়নি। সঠিক হলে &quot;বাকিতে জমা করুন&quot;, ভুল/ডুপ্লিকেট হলে Payment History থেকে বাতিল (Void) করুন।</p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="fcf-table">
+              <thead><tr><th>Customer</th><th className="text-right">Credit</th><th className="text-right">Due</th>{admin && <th>Action</th>}</tr></thead>
+              <tbody>
+                {customersWithCredit.map(c => (
+                  <tr key={c.id}>
+                    <td><Link href={`/customers/${c.id}`} className="font-semibold text-slate-800 hover:text-blue-600">{c.name}</Link></td>
+                    <td className="text-right font-bold text-blue-700">{formatCurrency(c.credit_balance)}</td>
+                    <td className="text-right text-red-600">{formatCurrency(c.total_due)}</td>
+                    {admin && (
+                      <td>
+                        {Number(c.total_due) > 0 && (
+                          <button onClick={() => handleApplyCredit(c.id)} className="px-3 py-1.5 bg-blue-50 text-blue-700 text-xs font-semibold rounded-lg hover:bg-blue-100">বাকিতে জমা করুন</button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -266,27 +309,31 @@ export default function PaymentsClient({
                     {recentCustomerPayments.length === 0
                       ? <tr><td colSpan={5} className="text-center py-6 text-slate-400">No payments yet</td></tr>
                       : recentCustomerPayments.map(p => (
-                        <tr key={p.id}>
+                        <tr key={p.id} className={p.status === "void" ? "opacity-50" : ""}>
                           <td className="text-sm">
                             <span className="block">{formatDate(p.payment_date)}</span>
-                            {p.isOrder && <span className="inline-block mt-1 px-1.5 py-0.5 bg-blue-50 text-blue-600 text-[10px] rounded border border-blue-100 font-medium tracking-wide">ORDER PAYMENT</span>}
+                            <span className="text-[10px] text-slate-400">{p.payment_number}</span>
                           </td>
                           <td>
                             <p className="font-medium text-sm text-slate-800">{p.customers?.name}</p>
                             <p className="text-xs text-slate-500">{p.customers?.phone}</p>
                           </td>
-                          <td><span className={`text-xs px-2 py-0.5 rounded-full ${p.isOrder ? "bg-blue-50 text-blue-700" : "bg-green-50 text-green-700"}`}>{METHODS[p.payment_method] || p.payment_method}</span></td>
-                          <td className="text-right font-bold text-green-700">{formatCurrency(p.amount)}</td>
-                          <td className="text-sm text-slate-500">{p.isOrder && p.orderNumber ? (
-                            <Link href={`/orders/${p.id}/invoice`} className="text-blue-600 hover:underline">{p.note}</Link>
-                          ) : (
-                            p.note || "—"
-                          )}</td>
+                          <td><span className="text-xs px-2 py-0.5 rounded-full bg-green-50 text-green-700">{METHODS[p.payment_method] || p.payment_method}</span></td>
+                          <td className={`text-right font-bold ${p.kind === "refund" ? "text-red-600" : "text-green-700"} ${p.status === "void" ? "line-through" : ""}`}>
+                            {p.kind === "refund" ? "−" : ""}{formatCurrency(p.amount)}
+                          </td>
+                          <td className="text-sm text-slate-500">
+                            {p.kind === "refund" && <span className="mr-1 px-1.5 py-0.5 bg-red-50 text-red-600 text-[10px] rounded">ফেরত</span>}
+                            {p.status === "void" && <span className="mr-1 px-1.5 py-0.5 bg-slate-100 text-slate-600 text-[10px] rounded">বাতিল: {p.void_reason}</span>}
+                            {p.order_id && p.orders?.order_number
+                              ? <Link href={`/orders/${p.order_id}`} className="text-blue-600 hover:underline">{p.note || p.orders.order_number}</Link>
+                              : (p.note || "—")}
+                          </td>
                           {admin && (
                             <td className="text-right">
-                              <button onClick={() => handleDelete("customer", p.id)} className="p-1 text-slate-400 hover:text-red-600 transition-colors">
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                              </button>
+                              {p.status === "active" && p.kind === "receipt" && (
+                                <button onClick={() => handleVoid("customer", p.id)} className="px-2 py-1 text-xs text-slate-500 hover:text-red-600 border border-slate-200 rounded-lg">Void</button>
+                              )}
                             </td>
                           )}
                         </tr>
@@ -314,9 +361,9 @@ export default function PaymentsClient({
                           <td className="text-right font-bold text-orange-700">{formatCurrency(p.amount)}</td>
                           <td className="text-sm text-slate-400">{p.note || "—"}</td>
                           <td className="text-right">
-                            <button onClick={() => handleDelete("supplier", p.id)} className="p-1 text-slate-400 hover:text-red-600 transition-colors">
-                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                            </button>
+                            {p.status === "active"
+                              ? <button onClick={() => handleVoid("supplier", p.id)} className="px-2 py-1 text-xs text-slate-500 hover:text-red-600 border border-slate-200 rounded-lg">Void</button>
+                              : <span className="text-[10px] text-slate-400">বাতিল</span>}
                           </td>
                         </tr>
                       ))}

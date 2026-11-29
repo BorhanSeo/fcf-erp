@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, dhakaToday, dhakaDayStart, dhakaDayEnd, dhakaDate } from "@/lib/utils";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
 
 const PRINT_STYLES = `
@@ -29,8 +29,8 @@ const PRINT_STYLES = `
 
 type Tab = "daily" | "monthly" | "yearly" | "products" | "financial" | "staff";
 interface OrderRow { total_amount: number; subtotal: number; discount_amount: number; paid_amount: number; due_amount: number; status: string; created_at: string; }
-interface OrderItemRow { quantity: number; line_total: number; created_at: string; products: { purchase_price: number } | null; }
-interface PaymentRow { amount: number; payment_date: string; created_at: string; note?: string; }
+interface OrderItemRow { quantity: number; line_total: number; created_at: string; cost_price?: number | null; products: { purchase_price: number } | null; }
+interface PaymentRow { amount: number; kind?: string; payment_date: string; created_at: string; note?: string; }
 interface Props { todayOrders: OrderRow[]; monthOrders: OrderRow[]; yearOrders: OrderRow[]; monthOrderItems: OrderItemRow[]; yearOrderItems: OrderItemRow[]; todayPayments: PaymentRow[]; monthPayments: PaymentRow[]; yearPayments: PaymentRow[]; currentYear: number; currentMonth: number; }
 
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -48,14 +48,14 @@ function StatCard({ label, value, sub, color = "text-slate-900" }: { label: stri
 
 export default function ReportsClient({ todayOrders, monthOrders: initialMonthOrders, yearOrders, monthOrderItems: initialMonthOrderItems, yearOrderItems, todayPayments, monthPayments, yearPayments, currentYear, currentMonth }: Props) {
   const [activeTab, setActiveTab] = useState<Tab>("daily");
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split("T")[0]);
+  const [selectedDate, setSelectedDate] = useState(dhakaToday());
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [selectedYear, setSelectedYear] = useState(currentYear);
   const [dateOrders, setDateOrders] = useState<OrderRow[]>(todayOrders);
   const [datePayments, setDatePayments] = useState<PaymentRow[]>(todayPayments);
   const [productReport, setProductReport] = useState<any[]>([]);
-  const [prodDateFrom, setProdDateFrom] = useState(new Date().toISOString().slice(0, 7) + "-01");
-  const [prodDateTo, setProdDateTo] = useState(new Date().toISOString().split("T")[0]);
+  const [prodDateFrom, setProdDateFrom] = useState(dhakaToday().slice(0, 7) + "-01");
+  const [prodDateTo, setProdDateTo] = useState(dhakaToday());
   const [loading, setLoading] = useState(false);
 
   // Monthly report state — dynamically fetched
@@ -66,26 +66,26 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
 
   // Financial Statement state
   const [finDateFrom, setFinDateFrom] = useState(`${new Date().getFullYear()}-01-01`);
-  const [finDateTo, setFinDateTo] = useState(new Date().toISOString().split("T")[0]);
+  const [finDateTo, setFinDateTo] = useState(dhakaToday());
   const [finData, setFinData] = useState<any>(null);
   const [finLoading, setFinLoading] = useState(false);
 
   // Staff Sales Report state
   const [staffDateFrom, setStaffDateFrom] = useState(`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-01`);
-  const [staffDateTo, setStaffDateTo] = useState(new Date().toISOString().split("T")[0]);
+  const [staffDateTo, setStaffDateTo] = useState(dhakaToday());
   const [staffReport, setStaffReport] = useState<any[]>([]);
   const [staffLoading, setStaffLoading] = useState(false);
 
   const calcSales = (o: OrderRow[]) => o.reduce((s, x) => s + x.total_amount, 0);
-  // Subtotal = before discount (use for profit calculation against COGS)
-  const calcSubtotal = (o: OrderRow[]) => o.reduce((s, x) => s + (x.subtotal || x.total_amount), 0);
+  // Sales are counted AFTER discount (discount is a reduction of revenue), so profit = sales - COGS
+  const calcSubtotal = (o: OrderRow[]) => o.reduce((s, x) => s + x.total_amount, 0);
   const calcDiscount = (o: OrderRow[]) => o.reduce((s, x) => s + (x.discount_amount || 0), 0);
   const calcOrderCollected = (o: OrderRow[]) => o.reduce((s, x) => s + x.paid_amount, 0);
-  const calcPayments = (p: PaymentRow[]) => p.reduce((s, x) => s + x.amount, 0);
-  const calcCollected = (o: OrderRow[], p: PaymentRow[]) => calcOrderCollected(o) + calcPayments(p);
+  // Money actually received on these dates (payment ledger: receipts minus refunds)
+  const calcPayments = (p: PaymentRow[]) => p.reduce((s, x) => s + (x.kind === "refund" ? -1 : 1) * x.amount, 0);
   const calcDue = (o: OrderRow[]) => o.reduce((s, x) => s + x.due_amount, 0);
-  // COGS = order items qty × product buy price (dynamic from order data)
-  const calcCOGS = (items: OrderItemRow[]) => items.reduce((s, item) => s + (item.quantity * (item.products?.purchase_price || 0)), 0);
+  // COGS = qty × cost price saved at the time of sale (falls back to current buy price for very old rows)
+  const calcCOGS = (items: OrderItemRow[]) => items.reduce((s, item) => s + (item.quantity * (item.cost_price ?? item.products?.purchase_price ?? 0)), 0);
 
   // Fetch monthly data from Supabase for the selected month/year
   const fetchMonthlyData = async (m?: number, y?: number) => {
@@ -103,17 +103,18 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const [{ data: ordersData }, { data: allItemsData }, { data: paymentsData }] = await Promise.all([
         supabase.from("orders")
           .select("id, total_amount, subtotal, discount_amount, paid_amount, due_amount, status, created_at")
-          .gte("created_at", monthStart)
-          .lt("created_at", monthEnd)
+          .gte("created_at", dhakaDayStart(monthStart))
+          .lt("created_at", dhakaDayStart(monthEnd))
           .neq("status", "cancelled"),
         supabase.from("order_items")
-          .select("order_id, quantity, line_total, created_at, products(purchase_price)")
-          .gte("created_at", monthStart)
-          .lt("created_at", monthEnd),
+          .select("order_id, quantity, line_total, cost_price, created_at, products(purchase_price)")
+          .gte("created_at", dhakaDayStart(monthStart))
+          .lt("created_at", dhakaDayStart(monthEnd)),
         supabase.from("payments")
-          .select("amount, payment_date, created_at, note")
-          .gte("created_at", monthStart)
-          .lt("created_at", monthEnd),
+          .select("amount, kind, payment_date, created_at, note, payment_number, customers(name)")
+          .eq("status", "active")
+          .gte("payment_date", monthStart)
+          .lt("payment_date", monthEnd),
       ]);
 
       // Step 2: Filter order_items to only include non-cancelled orders
@@ -128,12 +129,11 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
     }
   };
 
-  // Use subtotal (before discount) for profit calculation — COGS doesn't include discounts
   const monthSubtotal = calcSubtotal(mOrders);
   const monthDiscount = calcDiscount(mOrders);
   const monthRevenue = calcSales(mOrders); // total_amount (after discount) — for display
   const monthCost = calcCOGS(mOrderItems);
-  const monthProfit = monthSubtotal - monthCost; // Gross profit = subtotal - COGS
+  const monthProfit = monthSubtotal - monthCost; // Gross profit = net sales - COGS
   const monthMargin = monthSubtotal > 0 ? ((monthProfit / monthSubtotal) * 100).toFixed(1) : "0";
   const monthCollected = calcOrderCollected(mOrders);
   const monthDue = calcDue(mOrders);
@@ -149,15 +149,15 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
     return Array.from({ length: daysInMonth }, (_, i) => {
       const day = i + 1;
       const dayStr = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-      const dayOrders = mOrders.filter(o => o.created_at.startsWith(dayStr));
+      const dayOrders = mOrders.filter(o => dhakaDate(o.created_at) === dayStr);
       return { day: `${day}`, Sales: calcSubtotal(dayOrders), Collected: calcOrderCollected(dayOrders) };
     }).filter(d => d.Sales > 0 || d.Collected > 0);
   })();
 
   const yearlyChartData = MONTHS_SHORT.map((m, i) => {
     const mStr = `${selectedYear}-${String(i + 1).padStart(2, "0")}`;
-    const mOrds = yearOrders.filter(o => o.created_at.startsWith(mStr));
-    const mItems = yearOrderItems.filter(item => item.created_at.startsWith(mStr));
+    const mOrds = yearOrders.filter(o => dhakaDate(o.created_at).startsWith(mStr));
+    const mItems = yearOrderItems.filter(item => dhakaDate(item.created_at).startsWith(mStr));
     const rev = calcSubtotal(mOrds);
     const cost = calcCOGS(mItems);
     return { Month: m, Sales: rev, COGS: cost, Profit: Math.max(0, rev - cost), Collected: calcOrderCollected(mOrds) };
@@ -169,9 +169,9 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const supabase = createClient();
       const [ { data: oData }, { data: pData } ] = await Promise.all([
         supabase.from("orders").select("id, total_amount, subtotal, discount_amount, paid_amount, due_amount, status, created_at")
-          .gte("created_at", selectedDate).lt("created_at", selectedDate + "T23:59:59").neq("status", "cancelled"),
-        supabase.from("payments").select("amount, payment_date, created_at, note")
-          .gte("created_at", selectedDate).lt("created_at", selectedDate + "T23:59:59")
+          .gte("created_at", dhakaDayStart(selectedDate)).lt("created_at", dhakaDayEnd(selectedDate)).neq("status", "cancelled"),
+        supabase.from("payments").select("amount, kind, payment_date, created_at, note, payment_number, customers(name)")
+          .eq("status", "active").eq("payment_date", selectedDate)
       ]);
       setDateOrders(oData || []);
       setDatePayments(pData || []);
@@ -184,10 +184,10 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const supabase = createClient();
       // Fetch non-cancelled order IDs and all items in parallel
       const [{ data: validOrders }, { data: allItems }] = await Promise.all([
-        supabase.from("orders").select("id").gte("created_at", prodDateFrom).lte("created_at", prodDateTo + "T23:59:59").neq("status", "cancelled"),
+        supabase.from("orders").select("id").gte("created_at", dhakaDayStart(prodDateFrom)).lt("created_at", dhakaDayEnd(prodDateTo)).neq("status", "cancelled"),
         supabase.from("order_items")
-          .select("order_id, quantity, unit_price, line_total, products(id, name, product_code, subject, purchase_price)")
-          .gte("created_at", prodDateFrom).lte("created_at", prodDateTo + "T23:59:59"),
+          .select("order_id, quantity, unit_price, line_total, cost_price, products(id, name, product_code, subject, purchase_price)")
+          .gte("created_at", dhakaDayStart(prodDateFrom)).lt("created_at", dhakaDayEnd(prodDateTo)),
       ]);
       const validIds = new Set((validOrders || []).map((o: any) => o.id));
       const items = (allItems || []).filter((item: any) => validIds.has(item.order_id));
@@ -197,7 +197,7 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
         if (!map[pid]) map[pid] = { ...item.products, units: 0, revenue: 0, cost: 0 };
         map[pid].units += item.quantity;
         map[pid].revenue += item.line_total;
-        map[pid].cost += item.quantity * (item.products?.purchase_price || 0);
+        map[pid].cost += item.quantity * (item.cost_price ?? item.products?.purchase_price ?? 0);
       });
       const result = Object.values(map).map((p: any) => ({
         ...p, profit: p.revenue - p.cost,
@@ -211,20 +211,21 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
     setFinLoading(true);
     try {
       const supabase = createClient();
-      const fromTs = finDateFrom;
-      const toTs = finDateTo + "T23:59:59";
+      const fromTs = dhakaDayStart(finDateFrom);
+      const toTs = dhakaDayEnd(finDateTo);
 
       const [{ data: orders }, { data: allOrderItems }, { data: payments }, { data: expensesData }] = await Promise.all([
         supabase.from("orders")
           .select("id, total_amount, paid_amount, due_amount, status, created_at")
-          .gte("created_at", fromTs).lte("created_at", toTs)
+          .gte("created_at", fromTs).lt("created_at", toTs)
           .neq("status", "cancelled"),
         supabase.from("order_items")
-          .select("order_id, quantity, line_total, products(purchase_price)")
-          .gte("created_at", fromTs).lte("created_at", toTs),
+          .select("order_id, quantity, line_total, cost_price, products(purchase_price)")
+          .gte("created_at", fromTs).lt("created_at", toTs),
         supabase.from("payments")
-          .select("amount")
-          .gte("created_at", fromTs).lte("created_at", toTs),
+          .select("amount, kind")
+          .eq("status", "active")
+          .gte("payment_date", finDateFrom).lte("payment_date", finDateTo),
         supabase.from("expenses")
           .select("category, amount")
           .gte("expense_date", finDateFrom).lte("expense_date", finDateTo),
@@ -235,12 +236,11 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const orderItems = (allOrderItems || []).filter((item: any) => finValidIds.has(item.order_id));
 
       const totalRevenue = (orders || []).reduce((s: number, o: any) => s + o.total_amount, 0);
-      const totalOrderCollected = (orders || []).reduce((s: number, o: any) => s + o.paid_amount, 0);
-      const totalOtherPayments = (payments || []).reduce((s: number, p: any) => s + p.amount, 0);
-      const totalCollected = totalOrderCollected + totalOtherPayments;
+      // Cash collected = money received in this period (payment ledger, receipts minus refunds) — counted once
+      const totalCollected = (payments || []).reduce((s: number, p: any) => s + (p.kind === "refund" ? -1 : 1) * p.amount, 0);
       const totalDue = (orders || []).reduce((s: number, o: any) => s + o.due_amount, 0);
       const cogs = orderItems.reduce((s: number, item: any) => {
-        return s + (item.quantity * (item.products?.purchase_price || 0));
+        return s + (item.quantity * (item.cost_price ?? item.products?.purchase_price ?? 0));
       }, 0);
       const grossProfit = totalRevenue - cogs;
       const grossMargin = totalRevenue > 0 ? ((grossProfit / totalRevenue) * 100).toFixed(1) : "0";
@@ -318,8 +318,8 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
       const { data: orders } = await supabase
         .from("orders")
         .select("id, total_amount, subtotal, discount_amount, paid_amount, due_amount, status, created_at, created_by, profiles(id, full_name, email, role)")
-        .gte("created_at", fromDate)
-        .lte("created_at", toDate + "T23:59:59")
+        .gte("created_at", dhakaDayStart(fromDate))
+        .lt("created_at", dhakaDayEnd(toDate))
         .neq("status", "cancelled");
 
       // Group by staff
@@ -444,19 +444,19 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
 
           <div className="fcf-card overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="font-semibold text-slate-800">Payments Received (Dues/General)</h3>
+              <h3 className="font-semibold text-slate-800">সব পেমেন্ট গ্রহণ (পেমেন্টের তারিখ অনুযায়ী)</h3>
               <span className="text-xs bg-green-50 text-green-700 px-2 py-1 rounded-lg font-bold">Total: {formatCurrency(calcPayments(datePayments))}</span>
             </div>
             <table className="fcf-table">
               <thead><tr><th>Time</th><th>Note</th><th className="text-right">Amount</th></tr></thead>
               <tbody>
                 {datePayments.length === 0
-                  ? <tr><td colSpan={3} className="text-center py-8 text-slate-400">No general payments on this date</td></tr>
+                  ? <tr><td colSpan={3} className="text-center py-8 text-slate-400">No payments on this date</td></tr>
                   : datePayments.map((p, i) => (
                     <tr key={i}>
                       <td className="text-sm">{new Date(p.created_at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}</td>
-                      <td className="text-sm text-slate-500 italic">{p.note || "General payment"}</td>
-                      <td className="text-right text-sm font-bold text-green-700">{formatCurrency(p.amount)}</td>
+                      <td className="text-sm text-slate-500 italic">{p.note || "Payment"}</td>
+                      <td className="text-right text-sm font-bold text-green-700">{p.kind === "refund" ? "−" : ""}{formatCurrency(p.amount)}</td>
                     </tr>
                   ))}
               </tbody>
@@ -546,7 +546,7 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
                         const rows = Array.from({ length: daysInMonth }, (_, i) => {
                           const day = i + 1;
                           const dayStr = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-                          const dayOrders = mOrders.filter(o => o.created_at.startsWith(dayStr));
+                          const dayOrders = mOrders.filter(o => dhakaDate(o.created_at) === dayStr);
                           if (dayOrders.length === 0) return null;
                           return (
                             <tr key={day}>
@@ -578,7 +578,7 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
               {/* Monthly Payments */}
               <div className="fcf-card overflow-hidden">
                 <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-                  <h3 className="font-semibold text-slate-800">Payments Received (Dues/General)</h3>
+                  <h3 className="font-semibold text-slate-800">সব পেমেন্ট গ্রহণ (পেমেন্টের তারিখ অনুযায়ী)</h3>
                   <span className="text-xs bg-green-50 text-green-700 px-2 py-1 rounded-lg font-bold">Total: {formatCurrency(monthPaymentTotal)}</span>
                 </div>
                 <table className="fcf-table">
@@ -589,8 +589,8 @@ export default function ReportsClient({ todayOrders, monthOrders: initialMonthOr
                       : mPayments.map((p, i) => (
                         <tr key={i}>
                           <td className="text-sm">{new Date(p.created_at).toLocaleDateString("en-US", { day: "numeric", month: "short" })}</td>
-                          <td className="text-sm text-slate-500 italic">{p.note || "General payment"}</td>
-                          <td className="text-right text-sm font-bold text-green-700">{formatCurrency(p.amount)}</td>
+                          <td className="text-sm text-slate-500 italic">{p.note || "Payment"}</td>
+                          <td className="text-right text-sm font-bold text-green-700">{p.kind === "refund" ? "−" : ""}{formatCurrency(p.amount)}</td>
                         </tr>
                       ))}
                   </tbody>

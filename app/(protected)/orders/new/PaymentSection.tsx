@@ -14,12 +14,16 @@ interface Props {
   dueAmount: number;
   note: string;
   setNote: (v: string) => void;
+  moneyMethod?: string;
+  setMoneyMethod?: (v: string) => void;
+  paidLabel?: string;
 }
 
 export default function PaymentSection({
   subtotal, orderDiscount, setOrderDiscount,
   totalAmount, paymentMethod, setPaymentMethod,
   paidAmount, setPaidAmount, dueAmount, note, setNote,
+  moneyMethod, setMoneyMethod, paidLabel,
 }: Props) {
   return (
     <div className="fcf-card p-5">
@@ -85,7 +89,7 @@ export default function PaymentSection({
 
           {paymentMethod === "partial" && (
             <div>
-              <label className="text-sm font-medium text-slate-700 mb-1 block">Paid Amount</label>
+              <label className="text-sm font-medium text-slate-700 mb-1 block">{paidLabel || "Paid Amount"}</label>
               <input
                 type="number"
                 step="any"
@@ -96,6 +100,19 @@ export default function PaymentSection({
                 className="flex h-10 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
               <p className="text-xs text-red-500 mt-1">Remaining Due: {formatCurrency(dueAmount)}</p>
+            </div>
+          )}
+
+          {setMoneyMethod && paymentMethod !== "due" && (
+            <div>
+              <label className="text-sm font-medium text-slate-700 mb-1 block">টাকা কীভাবে পেলেন</label>
+              <select value={moneyMethod} onChange={(e) => setMoneyMethod(e.target.value)}
+                className="flex h-10 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm">
+                <option value="cash">Cash</option>
+                <option value="bkash">bKash</option>
+                <option value="nagad">Nagad</option>
+                <option value="bank">Bank</option>
+              </select>
             </div>
           )}
 

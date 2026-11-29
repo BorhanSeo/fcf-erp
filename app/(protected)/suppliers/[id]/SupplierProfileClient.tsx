@@ -59,30 +59,18 @@ export default function SupplierProfileClient({ supplier, purchases, payments, u
     setSaving(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
-      const { count } = await supabase.from("supplier_payments").select("*", { count: "exact", head: true }).like("payment_number", `SPAY-${year}-%`);
-      const paymentNumber = `SPAY-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
-
-      const { error } = await supabase.from("supplier_payments").insert({
-        payment_number: paymentNumber,
-        supplier_id: supplier.id,
-        amount,
-        payment_method: payData.method,
-        payment_date: payData.date,
-        note: payData.note || null,
-        created_by: userId,
+      // Applied to this supplier's oldest unpaid purchases first
+      const { error } = await supabase.rpc("fcf_receive_supplier_payment", {
+        p_supplier_id: supplier.id, p_purchase_id: null, p_amount: amount,
+        p_method: payData.method, p_date: payData.date, p_note: payData.note || null,
       });
-      if (error) throw error;
-
-      await supabase.from("suppliers").update({
-        total_due: Math.max(0, supplier.total_due - amount),
-      }).eq("id", supplier.id);
+      if (error) throw new Error(error.message);
 
       toast.success(`Payment recorded: ${formatCurrency(amount)}`);
       setShowPayModal(false);
       router.refresh();
-    } catch {
-      toast.error("Failed to record payment");
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to record payment");
     } finally {
       setSaving(false);
     }

@@ -57,7 +57,7 @@ export default function SettingsClient({ initialSettings, userId }: Props) {
     setExporting(true);
     try {
       const supabase = createClient();
-      const tables = ["products", "customers", "orders", "order_items", "payments", "expenses", "suppliers", "purchases", "purchase_items", "settings"];
+      const tables = ["product_categories", "products", "customers", "suppliers", "orders", "order_items", "invoices", "payments", "payment_allocations", "purchases", "purchase_items", "supplier_payments", "supplier_payment_allocations", "stock_movements", "expenses", "settings", "notification_templates", "audit_log"];
       
       const backupData: Record<string, any[]> = {};
       
@@ -142,9 +142,10 @@ export default function SettingsClient({ initialSettings, userId }: Props) {
       const { data: bData } = backupPreview;
 
       // Restore tables in dependency order
-      const restoreOrder = ["products", "customers", "suppliers", "orders", "purchases", "order_items", "purchase_items", "payments", "expenses", "settings"];
+      const restoreOrder = ["product_categories", "products", "customers", "suppliers", "orders", "purchases", "order_items", "purchase_items", "invoices", "payments", "payment_allocations", "supplier_payments", "supplier_payment_allocations", "stock_movements", "expenses", "settings", "notification_templates"];
 
       let restoredTablesCount = 0;
+      const failedTables = new Set<string>();
       for (const table of restoreOrder) {
         const rows = bData[table];
         if (Array.isArray(rows) && rows.length > 0) {
@@ -155,12 +156,18 @@ export default function SettingsClient({ initialSettings, userId }: Props) {
             const { error } = await supabase.from(table).upsert(chunk);
             if (error) {
               console.error(`Error restoring ${table}:`, error);
+              failedTables.add(`${table}: ${error.message}`);
             }
           }
           restoredTablesCount++;
         }
       }
 
+      if (failedTables.size > 0) {
+        // Money/stock tables are protected and can only be restored by the database admin (SQL)
+        toast.error(`Restore incomplete — ${failedTables.size} table(s) failed: ${Array.from(failedTables).join(" | ").slice(0, 300)}`, { duration: 15000 });
+        return;
+      }
       toast.success(`Database restored successfully! (${restoredTablesCount} tables updated) 🎉`);
       setBackupFile(null);
       setBackupPreview(null);

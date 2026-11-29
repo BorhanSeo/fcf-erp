@@ -18,7 +18,7 @@ export default function PurchaseDetailClient({ purchase, userId }: Props) {
   const [processing, setProcessing] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [confirmDeleteText, setConfirmDeleteText] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
 
   const [payModal, setPayModal] = useState<boolean>(false);
   const [payData, setPayData] = useState({ amount: String(purchase.due_amount), method: "cash", date: new Date().toISOString().split("T")[0], note: `Payment for Purchase ${purchase.purchase_number}` });
@@ -34,113 +34,39 @@ export default function PurchaseDetailClient({ purchase, userId }: Props) {
     setProcessing(true);
     try {
       const supabase = createClient();
-      const movements = [];
-      const stockUpdates = [];
-
-      for (const item of purchase.purchase_items) {
-        const qty = returnQtys[item.id] || 0;
-        if (qty <= 0) continue;
-        if (qty > item.quantity) { toast.error(`${item.products?.name}: quantity exceeds purchased amount`); setProcessing(false); return; }
-
-        const newStock = Math.max(0, (item.products?.stock_quantity || 0) - qty);
-        movements.push({
-          product_id: item.product_id,
-          movement_type: "return_out",
-          quantity: qty,
-          stock_before: item.products?.stock_quantity || 0,
-          stock_after: newStock,
-          reference_id: purchase.id,
-          reference_type: "purchase",
-          note: returnReason,
-          created_by: userId,
-        });
-        stockUpdates.push({ id: item.product_id, stock: newStock });
-      }
-
-      // Insert stock movements
-      const { error: mErr } = await supabase.from("stock_movements").insert(movements);
-      if (mErr) throw mErr;
-
-      // Update stock for each product
-      for (const u of stockUpdates) {
-        await supabase.from("products").update({ stock_quantity: u.stock }).eq("id", u.id);
-      }
-
-      // Update purchase status
-      const totalReturnQty = Object.values(returnQtys).reduce((s, v) => s + v, 0);
-      const totalPurchaseQty = purchase.purchase_items.reduce((s: number, i: any) => s + i.quantity, 0);
-      const newStatus = totalReturnQty >= totalPurchaseQty ? "returned" : "partial";
-
-      await supabase.from("purchases").update({ status: newStatus }).eq("id", purchase.id);
+      // Stock out, purchase total, supplier balance and history are updated together by the database
+      const { error } = await supabase.rpc("fcf_purchase_return", {
+        p_purchase_id: purchase.id,
+        p_items: Object.entries(returnQtys).filter(([, q]) => q > 0).map(([purchase_item_id, quantity]) => ({ purchase_item_id, quantity })),
+        p_reason: returnReason,
+      });
+      if (error) throw new Error(error.message);
 
       toast.success("Return successfully recorded");
       setShowReturnModal(false);
       router.refresh();
-    } catch {
-      toast.error("Failed to record return");
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to record return");
     } finally {
       setProcessing(false);
     }
   };
 
+  // Purchases are cancelled, never deleted: remaining goods leave stock, history is kept
   const handleDelete = async () => {
+    if (!cancelReason.trim()) { toast.error("বাতিলের কারণ লিখুন"); return; }
     setDeleting(true);
     try {
       const supabase = createClient();
-      
-      // 1. Revert Stock (Decrease)
-      if (purchase.purchase_items && purchase.purchase_items.length > 0) {
-        for (const item of purchase.purchase_items) {
-          const { data: product } = await supabase
-            .from("products")
-            .select("stock_quantity")
-            .eq("id", item.product_id)
-            .single();
-            
-          if (product) {
-            await supabase
-              .from("products")
-              .update({ stock_quantity: Math.max(0, product.stock_quantity - item.quantity) })
-              .eq("id", item.product_id);
-          }
-        }
-      }
-
-      // 2. Revert Supplier Balance
-      if (purchase.supplier_id) {
-        const { data: supplier } = await supabase
-          .from("suppliers")
-          .select("total_due")
-          .eq("id", purchase.supplier_id)
-          .single();
-          
-        if (supplier) {
-          await supabase
-            .from("suppliers")
-            .update({
-              total_due: Math.max(0, (supplier.total_due || 0) - purchase.due_amount),
-            })
-            .eq("id", purchase.supplier_id);
-        }
-      }
-
-      // 3. Delete related records
-      await supabase.from("stock_movements").delete().eq("reference_id", purchase.id);
-      await supabase.from("purchase_items").delete().eq("purchase_id", purchase.id);
-      
-      // 4. Delete the purchase
-      const { error } = await supabase.from("purchases").delete().eq("id", purchase.id);
-      
-      if (error) throw error;
-      
-      toast.success("Purchase deleted permanently");
-      router.push("/purchases");
+      const { error } = await supabase.rpc("fcf_cancel_purchase", { p_purchase_id: purchase.id, p_reason: cancelReason.trim() });
+      if (error) throw new Error(error.message);
+      toast.success("Purchase cancelled");
+      setShowDeleteDialog(false);
       router.refresh();
     } catch (err: any) {
-      console.error(err);
-      toast.error(err.message || "Failed to delete purchase");
+      toast.error(err.message || "Failed to cancel purchase");
+    } finally {
       setDeleting(false);
-      setShowDeleteDialog(false);
     }
   };
 
@@ -151,37 +77,11 @@ export default function PurchaseDetailClient({ purchase, userId }: Props) {
     setSavingPayment(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
-      
-      const { count } = await supabase.from("supplier_payments").select("*", { count: "exact", head: true }).like("payment_number", `SPAY-${year}-%`);
-      const paymentNumber = `SPAY-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
-      
-      const { error: paymentError } = await supabase.from("supplier_payments").insert({
-        payment_number: paymentNumber, supplier_id: purchase.supplier_id, amount,
-        payment_method: payData.method, payment_date: payData.date,
-        note: payData.note || null, created_by: userId,
+      const { error } = await supabase.rpc("fcf_receive_supplier_payment", {
+        p_supplier_id: purchase.supplier_id, p_purchase_id: purchase.id, p_amount: amount,
+        p_method: payData.method, p_date: payData.date, p_note: payData.note || null,
       });
-      if (paymentError) throw paymentError;
-
-      const { data: supplier } = await supabase.from("suppliers").select("total_due").eq("id", purchase.supplier_id).single();
-      if (supplier) {
-        await supabase.from("suppliers").update({ total_due: Math.max(0, supplier.total_due - amount) }).eq("id", purchase.supplier_id);
-      }
-
-      const newPaid = purchase.paid_amount + amount;
-      const newDue = purchase.total_amount - newPaid;
-      let newMethod = "partial";
-      if (newDue <= 0) newMethod = payData.method;
-      else if (newPaid > 0) newMethod = "partial";
-      else newMethod = "due";
-
-      const { error: purchaseError } = await supabase.from("purchases").update({
-        paid_amount: newPaid,
-        due_amount: newDue,
-        payment_method: newMethod
-      }).eq("id", purchase.id);
-      
-      if (purchaseError) throw purchaseError;
+      if (error) throw new Error(error.message);
 
       toast.success(`Payment recorded: ${formatCurrency(amount)}`);
       setPayModal(false);
@@ -211,17 +111,17 @@ export default function PurchaseDetailClient({ purchase, userId }: Props) {
             <span className="font-bangla">{getStatusLabel(purchase.status)}</span>
           </Badge>
         </div>
-        {purchase.status === "received" && (
+        {(purchase.status === "received" || purchase.status === "partial") && (
           <button onClick={() => setShowReturnModal(true)}
             className="px-4 py-2 bg-orange-50 text-orange-700 text-sm font-medium rounded-xl hover:bg-orange-100 font-bangla">
             Record Return
           </button>
         )}
-        <button onClick={() => setShowDeleteDialog(true)}
+        {purchase.status !== "cancelled" && <button onClick={() => setShowDeleteDialog(true)}
           className="inline-flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 text-sm font-medium rounded-xl hover:bg-red-100 font-bangla">
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-          Delete Purchase
-        </button>
+          Cancel Purchase
+        </button>}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -357,27 +257,27 @@ export default function PurchaseDetailClient({ purchase, userId }: Props) {
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 animate-fade-in">
             <h4 className="text-lg font-bold text-red-600 mb-2 flex items-center gap-2">
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-              Delete Purchase?
+              Cancel Purchase?
             </h4>
-            <p className="text-sm text-slate-500 mb-4">This will permanently delete the purchase and revert stock & supplier balances. This cannot be undone.</p>
+            <p className="text-sm text-slate-500 mb-4">ক্রয়টি মুছে যাবে না, &quot;বাতিল&quot; হিসেবে থাকবে। এই ক্রয়ের অবশিষ্ট মাল স্টক থেকে বাদ যাবে, আর সাপ্লায়ারকে দেওয়া টাকা অগ্রিম হিসেবে থাকবে।</p>
             <div className="mb-5">
-              <label className="text-sm font-medium text-slate-700 mb-1 block">Type <strong>DELETE</strong> to confirm:</label>
+              <label className="text-sm font-medium text-slate-700 mb-1 block">বাতিলের কারণ *</label>
               <input 
                 type="text" 
-                value={confirmDeleteText}
-                onChange={(e) => setConfirmDeleteText(e.target.value)}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
                 className="w-full h-10 border border-slate-300 rounded-lg px-3 text-sm focus:outline-none focus:ring-2 focus:ring-red-500" 
-                placeholder="DELETE" 
+                placeholder="যেমন: ভুল এন্ট্রি" 
               />
             </div>
             <div className="flex gap-3">
-              <button onClick={() => { setShowDeleteDialog(false); setConfirmDeleteText(""); }} className="flex-1 h-10 border border-slate-200 rounded-xl text-sm hover:bg-slate-50">Cancel</button>
+              <button onClick={() => { setShowDeleteDialog(false); setCancelReason(""); }} className="flex-1 h-10 border border-slate-200 rounded-xl text-sm hover:bg-slate-50">Cancel</button>
               <button 
                 onClick={handleDelete} 
-                disabled={confirmDeleteText !== "DELETE" || deleting} 
+                disabled={!cancelReason.trim() || deleting} 
                 className="flex-1 h-10 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 disabled:opacity-50 flex items-center justify-center"
               >
-                {deleting ? "Deleting..." : "Yes, Delete"}
+                {deleting ? "Cancelling..." : "Yes, Cancel"}
               </button>
             </div>
           </div>

@@ -47,7 +47,7 @@ export default function AddProductModal({ categories, userId, onClose, onAdded }
         purchase_price: Number(formData.purchase_price),
         selling_price: Number(formData.selling_price),
         low_stock_threshold: Number(formData.low_stock_threshold),
-        stock_quantity: Number(formData.initial_stock) || 0
+        stock_quantity: 0
       };
 
       const { data, error } = await supabase
@@ -66,21 +66,18 @@ export default function AddProductModal({ categories, userId, onClose, onAdded }
         throw error;
       }
 
-      // Record initial stock movement if > 0
-      if (formData.initial_stock > 0) {
-        await supabase.from("stock_movements").insert({
-          product_id: data.id,
-          movement_type: "manual_in",
-          quantity: Number(formData.initial_stock),
-          stock_before: 0,
-          stock_after: Number(formData.initial_stock),
-          note: "Initial stock upon product creation",
-          created_by: userId
+      // Initial stock goes through the stock function so it is recorded in history
+      let created = data;
+      if (Number(formData.initial_stock) > 0) {
+        const { data: stock, error: stockErr } = await supabase.rpc("fcf_adjust_stock", {
+          p_product_id: data.id, p_type: "manual_in", p_qty: Number(formData.initial_stock), p_reason: "Initial stock upon product creation",
         });
+        if (stockErr) throw new Error(stockErr.message);
+        created = { ...data, stock_quantity: Number(stock) };
       }
 
       toast.success("Product added successfully");
-      onAdded(data);
+      onAdded(created);
     } catch (err: any) {
       toast.error(err.message || "Failed to add product");
     } finally {

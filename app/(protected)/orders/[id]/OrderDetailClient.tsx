@@ -37,9 +37,8 @@ export default function OrderDetailClient({ order, profile }: Props) {
   const [status, setStatus] = useState<string>(order.status);
   const [loading, setLoading] = useState(false);
   const [showCancelDialog, setShowCancelDialog] = useState(false);
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [confirmDeleteText, setConfirmDeleteText] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const [refundOnCancel, setRefundOnCancel] = useState(true);
   const admin = isAdmin(profile.role);
   const invoice = order.invoices?.[0];
 
@@ -69,28 +68,21 @@ export default function OrderDetailClient({ order, profile }: Props) {
   };
 
   const handleCancel = async () => {
-    await updateStatus("cancelled");
-    setShowCancelDialog(false);
-  };
-
-  const handleDelete = async () => {
-    setDeleting(true);
+    if (!cancelReason.trim()) { toast.error("বাতিলের কারণ লিখুন"); return; }
+    setLoading(true);
     try {
       const supabase = createClient();
-      
-      // Delete the order - Triggers handle stock and balance reversal automatically
-      const { error } = await supabase.from("orders").delete().eq("id", order.id);
-      
-      if (error) throw error;
-      
-      toast.success("Order deleted permanently");
-      router.push("/orders");
+      // Stock comes back automatically; payments are refunded or kept as customer credit
+      const { error } = await supabase.rpc("fcf_cancel_order", { p_order_id: order.id, p_reason: cancelReason.trim(), p_refund: refundOnCancel });
+      if (error) throw new Error(error.message);
+      setStatus("cancelled");
+      setShowCancelDialog(false);
+      toast.success("অর্ডার বাতিল হয়েছে");
       router.refresh();
     } catch (err: any) {
-      console.error(err);
-      toast.error(err.message || "Failed to delete order");
-      setDeleting(false);
-      setShowDeleteDialog(false);
+      toast.error(err.message || "Failed to cancel order");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -116,39 +108,12 @@ export default function OrderDetailClient({ order, profile }: Props) {
     setSavingPayment(true);
     try {
       const supabase = createClient();
-      const year = new Date().getFullYear();
-      
-      if (amount > 0) {
-        const { count } = await supabase.from("payments").select("*", { count: "exact", head: true }).like("payment_number", `PAY-${year}-%`);
-        const paymentNumber = `PAY-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
-        
-        const { error: paymentError } = await supabase.from("payments").insert({
-          payment_number: paymentNumber, customer_id: order.customer_id, amount,
-          payment_method: payData.method, payment_date: payData.date,
-          note: payData.note || null, created_by: profile.id,
-        });
-        if (paymentError) throw paymentError;
-      }
-
-      // Compute new values
-      const newDiscount = order.discount_amount + discount;
-      const newTotal = Math.max(0, order.subtotal - newDiscount);
-      const newPaid = order.paid_amount + amount;
-      const newDue = Math.max(0, newTotal - newPaid);
-      let newMethod = "partial";
-      if (newDue <= 0) newMethod = payData.method;
-      else if (newPaid > 0) newMethod = "partial";
-      else newMethod = "due";
-
-      const { error: orderError } = await supabase.from("orders").update({
-        discount_amount: newDiscount,
-        total_amount: newTotal,
-        paid_amount: newPaid,
-        due_amount: newDue,
-        payment_method: newMethod
-      }).eq("id", order.id);
-      
-      if (orderError) throw orderError;
+      // Payment row + order paid/due + customer due are updated together by the database
+      const { error } = await supabase.rpc("fcf_receive_order_payment", {
+        p_order_id: order.id, p_amount: amount, p_discount: discount,
+        p_method: payData.method, p_date: payData.date, p_note: payData.note || null,
+      });
+      if (error) throw new Error(error.message);
 
       toast.success(
         discount > 0
@@ -221,7 +186,7 @@ export default function OrderDetailClient({ order, profile }: Props) {
               {STATUS_LABEL_NEXT[status]}
             </button>
           )}
-          {admin && status !== "cancelled" && status !== "delivered" && (
+          {admin && status !== "cancelled" && (
             <button
               onClick={() => setShowCancelDialog(true)}
               className="inline-flex items-center gap-2 px-4 py-2 bg-orange-50 text-orange-600 text-sm font-medium rounded-xl hover:bg-orange-100 font-bangla"
@@ -239,15 +204,6 @@ export default function OrderDetailClient({ order, profile }: Props) {
               </svg>
               Edit Order
             </Link>
-          )}
-          {admin && (
-            <button
-              onClick={() => setShowDeleteDialog(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 text-sm font-medium rounded-xl hover:bg-red-100 font-bangla"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-              Delete Order
-            </button>
           )}
         </div>
       </div>
@@ -382,43 +338,19 @@ export default function OrderDetailClient({ order, profile }: Props) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 animate-fade-in">
             <h4 className="text-lg font-bold text-slate-900 mb-2">Cancel Order?</h4>
-            <p className="text-sm text-slate-500 mb-5">This action cannot be undone.</p>
+            <p className="text-sm text-slate-500 mb-3">অর্ডারটি মুছে যাবে না, &quot;বাতিল&quot; হিসেবে রেকর্ডে থাকবে।{status === "delivered" ? " মাল স্টকে ফেরত যাবে।" : ""}</p>
+            <label className="text-sm font-medium text-slate-700 mb-1 block">বাতিলের কারণ *</label>
+            <input value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="যেমন: ভুল অর্ডার, কাস্টমার মাল নেয়নি"
+              className="w-full h-10 border border-slate-300 rounded-lg px-3 text-sm mb-3" />
+            {Number(order.paid_amount) > 0 && (
+              <label className="flex items-start gap-2 text-sm text-slate-700 mb-4">
+                <input type="checkbox" checked={refundOnCancel} onChange={(e) => setRefundOnCancel(e.target.checked)} className="mt-1" />
+                <span>পরিশোধিত {formatCurrency(order.paid_amount)} কাস্টমারকে ফেরত দেওয়া হয়েছে (টিক না দিলে টাকাটা কাস্টমারের অগ্রিম/ক্রেডিট হিসেবে থাকবে)</span>
+              </label>
+            )}
             <div className="flex gap-3">
               <button onClick={() => setShowCancelDialog(false)} className="flex-1 h-10 border border-slate-200 rounded-xl text-sm hover:bg-slate-50">No, Keep It</button>
               <button onClick={handleCancel} disabled={loading} className="flex-1 h-10 bg-orange-600 text-white rounded-xl text-sm font-semibold hover:bg-orange-700 disabled:opacity-50">Yes, Cancel</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete dialog */}
-      {showDeleteDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 animate-fade-in">
-            <h4 className="text-lg font-bold text-red-600 mb-2 flex items-center gap-2">
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-              Delete Order?
-            </h4>
-            <p className="text-sm text-slate-500 mb-4">This will permanently delete the order, invoice, and restore stock & customer balance. This cannot be undone.</p>
-            <div className="mb-5">
-              <label className="text-sm font-medium text-slate-700 mb-1 block">Type <strong>DELETE</strong> to confirm:</label>
-              <input 
-                type="text" 
-                value={confirmDeleteText}
-                onChange={(e) => setConfirmDeleteText(e.target.value)}
-                className="w-full h-10 border border-slate-300 rounded-lg px-3 text-sm focus:outline-none focus:ring-2 focus:ring-red-500" 
-                placeholder="DELETE" 
-              />
-            </div>
-            <div className="flex gap-3">
-              <button onClick={() => { setShowDeleteDialog(false); setConfirmDeleteText(""); }} className="flex-1 h-10 border border-slate-200 rounded-xl text-sm hover:bg-slate-50">Cancel</button>
-              <button 
-                onClick={handleDelete} 
-                disabled={confirmDeleteText !== "DELETE" || deleting} 
-                className="flex-1 h-10 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 disabled:opacity-50 flex items-center justify-center"
-              >
-                {deleting ? "Deleting..." : "Yes, Delete"}
-              </button>
             </div>
           </div>
         </div>
