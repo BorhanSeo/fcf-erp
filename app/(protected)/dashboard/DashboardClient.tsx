@@ -50,15 +50,15 @@ function Change({ now, before, label }: { now: number; before: number; label: st
   );
 }
 
-function Kpi({ href, icon, tone, label, value, foot }: { href: string; icon: string; tone: string; label: string; value: string; foot?: React.ReactNode }) {
+function Kpi({ href, icon, tone, label, value, foot, className = "" }: { href: string; icon: string; tone: string; label: string; value: string; foot?: React.ReactNode; className?: string }) {
   return (
-    <Link href={href} className="group relative overflow-hidden rounded-2xl bg-white border border-slate-100 p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all">
+    <Link href={href} className={`group relative overflow-hidden min-w-0 ${className} rounded-2xl bg-white border border-slate-100 p-3.5 sm:p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all`}>
       <div className={`absolute -right-6 -top-6 w-24 h-24 rounded-full opacity-10 ${tone}`} />
-      <div className="flex items-center gap-3">
-        <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg text-white shadow-sm ${tone}`}>{icon}</div>
-        <p className="text-sm text-slate-500 font-bangla">{label}</p>
+      <div className="flex items-center gap-2 sm:gap-3">
+        <div className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-base sm:text-lg text-white shadow-sm ${tone}`}>{icon}</div>
+        <p className="text-xs sm:text-sm text-slate-500 font-bangla leading-tight">{label}</p>
       </div>
-      <p className="mt-3 text-2xl font-bold text-slate-900 tracking-tight">{value}</p>
+      <p className="mt-2 sm:mt-3 text-lg sm:text-2xl font-bold text-slate-900 tracking-tight truncate">{value}</p>
       <div className="mt-1 min-h-[18px]">{foot}</div>
     </Link>
   );
@@ -66,7 +66,7 @@ function Kpi({ href, icon, tone, label, value, foot }: { href: string; icon: str
 
 function Panel({ title, action, children, className = "" }: { title: string; action?: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
-    <div className={`rounded-2xl bg-white border border-slate-100 shadow-sm p-5 ${className}`}>
+    <div className={`min-w-0 rounded-2xl bg-white border border-slate-100 shadow-sm p-4 sm:p-5 ${className}`}>
       <div className="flex items-center justify-between mb-4">
         <h3 className="font-semibold text-slate-800 font-bangla">{title}</h3>
         {action}
@@ -116,24 +116,24 @@ export default function DashboardClient({ profile, data: d }: { profile: Profile
   return (
     <div className="space-y-6">
       {/* ── Welcome banner ── */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-600 p-6 md:p-7 text-white shadow-lg">
+      <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-600 p-4 sm:p-6 md:p-7 text-white shadow-lg">
         <div className="absolute -right-10 -top-16 w-64 h-64 rounded-full bg-white/10" />
         <div className="absolute right-24 -bottom-20 w-48 h-48 rounded-full bg-white/5" />
         <div className="relative flex flex-col md:flex-row md:items-center md:justify-between gap-5">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3 sm:gap-4 min-w-0">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo.png" alt="FCF" className="w-14 h-14 rounded-2xl bg-white object-cover shadow-md" />
-            <div>
-              <p className="text-blue-100 text-sm font-bangla">{dateBn}</p>
-              <h1 className="text-2xl md:text-3xl font-bold font-bangla">{greet}, {profile.full_name}</h1>
-              <p className="text-blue-100 text-sm mt-1 font-bangla">
+            <img src="/logo.png" alt="FCF" className="w-11 h-11 sm:w-14 sm:h-14 shrink-0 rounded-2xl bg-white object-cover shadow-md" />
+            <div className="min-w-0">
+              <p className="text-blue-100 text-xs sm:text-sm font-bangla">{dateBn}</p>
+              <h1 className="text-lg sm:text-2xl md:text-3xl font-bold font-bangla leading-snug">{greet}, {profile.full_name}</h1>
+              <p className="text-blue-100 text-xs sm:text-sm mt-1 font-bangla">
                 আজ {d.todayOrders}টি অর্ডারে বিক্রি {tk(d.todaySales)}
                 {admin && <> · আদায় {tk(d.todayCollection)}</>}
                 {todoCount > 0 && <> · করণীয় {todoCount}টি</>}
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
             <Link href="/orders/new" className="px-4 py-2.5 bg-white text-blue-700 rounded-xl text-sm font-semibold shadow hover:bg-blue-50 transition font-bangla">+ নতুন অর্ডার</Link>
             {admin && <Link href="/payments" className="px-4 py-2.5 bg-white/15 hover:bg-white/25 rounded-xl text-sm font-semibold transition font-bangla">পেমেন্ট নিন</Link>}
             {admin && <Link href="/purchases/new" className="px-4 py-2.5 bg-white/15 hover:bg-white/25 rounded-xl text-sm font-semibold transition font-bangla">মাল কিনুন</Link>}
@@ -143,7 +143,7 @@ export default function DashboardClient({ profile, data: d }: { profile: Profile
       </div>
 
       {/* ── KPI cards ── */}
-      <div className={`grid gap-4 grid-cols-1 sm:grid-cols-2 ${admin ? "xl:grid-cols-5" : "xl:grid-cols-3"}`}>
+      <div className={`grid gap-3 sm:gap-4 grid-cols-2 ${admin ? "lg:grid-cols-3 xl:grid-cols-5" : "lg:grid-cols-3"}`}>
         <Kpi href="/reports" icon="৳" tone="bg-blue-600" label="আজকের বিক্রি" value={tk(d.todaySales)}
           foot={<Change now={d.todaySales} before={d.yesterdaySales} label="গতকালের তুলনায়" />} />
         <Kpi href="/orders" icon="🧾" tone="bg-indigo-500" label="আজকের অর্ডার" value={String(d.todayOrders)}
@@ -157,10 +157,10 @@ export default function DashboardClient({ profile, data: d }: { profile: Profile
             foot={<span className="text-xs text-slate-500 font-bangla">মার্জিন <b className={margin >= 14 ? "text-emerald-600" : "text-amber-600"}>{margin.toFixed(1)}%</b></span>} />
         )}
         {admin ? (
-          <Kpi href="/payments" icon="⏳" tone="bg-amber-500" label="মোট বাকি" value={tk(d.totalDue)}
+          <Kpi href="/payments" icon="⏳" tone="bg-amber-500" className="col-span-2 lg:col-span-1" label="মোট বাকি" value={tk(d.totalDue)}
             foot={<span className="text-xs text-slate-400 font-bangla">{d.dueCustomerCount} জন কাস্টমার{d.creditTotal > 0 ? ` · অগ্রিম ${tk(d.creditTotal)}` : ""}</span>} />
         ) : (
-          <Kpi href="/stock" icon="📦" tone="bg-rose-500" label="কম / শেষ স্টক" value={String(d.lowStock.length + d.outOfStock.length)}
+          <Kpi href="/stock" icon="📦" tone="bg-rose-500" className="col-span-2 lg:col-span-1" label="কম / শেষ স্টক" value={String(d.lowStock.length + d.outOfStock.length)}
             foot={<span className="text-xs text-slate-400 font-bangla">পণ্য দেখুন</span>} />
         )}
       </div>
@@ -170,7 +170,7 @@ export default function DashboardClient({ profile, data: d }: { profile: Profile
         {admin && trend.length > 0 && (
           <Panel title="বিক্রি, লাভ ও আদায় — শেষ ৬ মাস" className="xl:col-span-2"
             action={<Link href="/reports" className="text-xs text-blue-600 hover:underline font-bangla">রিপোর্ট →</Link>}>
-            <ResponsiveContainer width="100%" height={260}>
+            <ResponsiveContainer width="100%" height={220}>
               <AreaChart data={trend} margin={{ top: 5, right: 8, left: -18, bottom: 0 }}>
                 <defs>
                   <linearGradient id="gSales" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#2563eb" stopOpacity={0.35} /><stop offset="100%" stopColor="#2563eb" stopOpacity={0} /></linearGradient>
@@ -263,7 +263,7 @@ export default function DashboardClient({ profile, data: d }: { profile: Profile
           {/* ── Category donut ── */}
           <Panel title="পণ্যের ধরন অনুযায়ী বিক্রি (এই মাস)">
             {catTotal === 0 ? <p className="text-sm text-slate-400 font-bangla">এখনো বিক্রি নেই</p> : (
-              <div className="flex items-center gap-4">
+              <div className="flex flex-col sm:flex-row items-center gap-4">
                 <div className="w-36 h-36 shrink-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
@@ -274,7 +274,7 @@ export default function DashboardClient({ profile, data: d }: { profile: Profile
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
-                <div className="space-y-2 text-sm flex-1 min-w-0">
+                <div className="space-y-2 text-sm flex-1 min-w-0 w-full">
                   {d.categories.map((c, i) => (
                     <div key={c.name} className="flex items-center gap-2">
                       <i className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />
@@ -296,13 +296,13 @@ export default function DashboardClient({ profile, data: d }: { profile: Profile
           <div className="divide-y divide-slate-100">
             {d.recentOrders.map(o => (
               <Link key={o.id} href={`/orders/${o.id}`} className="flex items-center gap-3 py-3 hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors">
-                <div className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-sm font-bold text-slate-600 font-bangla">{(o.customers?.name || "?").trim().charAt(0)}</div>
+                <div className="w-9 h-9 shrink-0 rounded-full bg-slate-100 flex items-center justify-center text-sm font-bold text-slate-600 font-bangla">{(o.customers?.name || "?").trim().charAt(0)}</div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-slate-800 truncate font-bangla">{o.customers?.name || "—"}</p>
                   <p className="text-xs text-slate-400">{o.order_number} · {daysAgo(o.created_at, d.today) === 0 ? "আজ" : `${daysAgo(o.created_at, d.today)} দিন আগে`}</p>
                 </div>
-                <Badge variant={statusVariant(o.status)}><span className="font-bangla">{getStatusLabel(o.status || "")}</span></Badge>
-                <div className="text-right w-24">
+                <span className="hidden sm:inline-flex"><Badge variant={statusVariant(o.status)}><span className="font-bangla">{getStatusLabel(o.status || "")}</span></Badge></span>
+                <div className="text-right w-20 sm:w-24 shrink-0">
                   <p className="text-sm font-semibold text-slate-800">{tk(Number(o.total_amount))}</p>
                   {Number(o.due_amount) > 0 && <p className="text-xs text-rose-500">বাকি {tk(Number(o.due_amount))}</p>}
                 </div>

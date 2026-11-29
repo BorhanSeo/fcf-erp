@@ -79,7 +79,7 @@ export default function AppLayout({ user, settings, children, breadcrumbs }: App
         </div>
 
         {/* Page content */}
-        <main className="flex-1 overflow-y-auto p-6 animate-fade-in">
+        <main className="flex-1 overflow-y-auto p-3 sm:p-6 animate-fade-in">
           {children}
         </main>
       </div>
