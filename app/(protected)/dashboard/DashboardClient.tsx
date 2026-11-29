@@ -2,297 +2,330 @@
 
 import Link from "next/link";
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
-  Legend, ResponsiveContainer, LineChart, Line,
+  AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
-import { formatCurrency, formatDate, getStatusLabel, isAdmin } from "@/lib/utils";
-import { Profile, TodaySummary, LowStockItem, Order, MonthlyPL } from "@/types";
+import { formatCurrency, getStatusLabel, isAdmin } from "@/lib/utils";
+import { Profile } from "@/types";
 import { Badge } from "@/components/ui/badge";
 
-interface DashboardClientProps {
-  profile: Profile;
-  todaySummary: TodaySummary | null;
-  lowStockItems: LowStockItem[];
-  recentOrders: (Order & { customers: { name: string; phone: string } | null })[];
-  monthlyPL: MonthlyPL[];
-  totalDue: number;
+interface PLRow { year: number; month: number; revenue: number; purchase_cost: number; gross_profit: number; collected: number; order_count: number; }
+interface NamedOrder { id: string; order_number: string; status?: string; total_amount?: number; due_amount?: number; created_at: string; customers: { name: string } | null; }
+
+export interface DashboardData {
+  today: string;
+  todaySales: number; todayOrders: number; todayCollection: number; yesterdaySales: number;
+  thisMonth: PLRow | null; prevMonth: PLRow | null; monthDay: number;
+  trend: PLRow[];
+  totalDue: number; dueCustomerCount: number; creditTotal: number; creditCount: number;
+  lowStock: { id: string; name: string; subject: string | null; stock_quantity: number; low_stock_threshold: number }[];
+  outOfStock: { id: string; name: string; subject: string | null; stock_quantity: number }[];
+  oldestDues: NamedOrder[];
+  openOrders: NamedOrder[];
+  inactiveCustomers: { id: string; name: string; area: string | null; total_ordered: number; last_order_date: string }[];
+  inactiveCount: number;
+  topCustomers: { name: string; total: number; orders: number }[];
+  topProducts: { name: string; total: number; qty: number }[];
+  categories: { name: string; value: number }[];
+  weekday: number[];
+  recentOrders: NamedOrder[];
 }
 
-const MONTH_NAMES: Record<string, string> = {
-  "1": "Jan", "2": "Feb", "3": "Mar", "4": "Apr",
-  "5": "May", "6": "Jun", "7": "Jul", "8": "Aug",
-  "9": "Sep", "10": "Oct", "11": "Nov", "12": "Dec",
-};
+const MONTHS_BN = ["জানু", "ফেব্রু", "মার্চ", "এপ্রি", "মে", "জুন", "জুলাই", "আগ", "সেপ্টে", "অক্টো", "নভে", "ডিসে"];
+const DAYS_BN = ["রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"];
+const PIE_COLORS = ["#2563eb", "#f97316", "#10b981", "#8b5cf6", "#eab308"];
 
-export default function DashboardClient({
-  profile, todaySummary, lowStockItems, recentOrders, monthlyPL, totalDue,
-}: DashboardClientProps) {
+const tk = (v: number) => formatCurrency(Math.round(v)).replace(/\.00$/, "");
+const kTick = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : `${v}`);
+const daysAgo = (iso: string, today: string) =>
+  Math.max(0, Math.round((new Date(`${today}T00:00:00Z`).getTime() - new Date(iso).getTime()) / 864e5));
+
+function Change({ now, before, label }: { now: number; before: number; label: string }) {
+  if (!before) return <span className="text-xs text-slate-400">{label}: —</span>;
+  const pct = ((now - before) / before) * 100;
+  const up = pct >= 0;
+  return (
+    <span className={`text-xs font-semibold ${up ? "text-emerald-600" : "text-rose-600"}`}>
+      {up ? "▲" : "▼"} {Math.abs(pct).toFixed(0)}% <span className="font-normal text-slate-400">{label}</span>
+    </span>
+  );
+}
+
+function Kpi({ href, icon, tone, label, value, foot }: { href: string; icon: string; tone: string; label: string; value: string; foot?: React.ReactNode }) {
+  return (
+    <Link href={href} className="group relative overflow-hidden rounded-2xl bg-white border border-slate-100 p-5 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all">
+      <div className={`absolute -right-6 -top-6 w-24 h-24 rounded-full opacity-10 ${tone}`} />
+      <div className="flex items-center gap-3">
+        <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg text-white shadow-sm ${tone}`}>{icon}</div>
+        <p className="text-sm text-slate-500 font-bangla">{label}</p>
+      </div>
+      <p className="mt-3 text-2xl font-bold text-slate-900 tracking-tight">{value}</p>
+      <div className="mt-1 min-h-[18px]">{foot}</div>
+    </Link>
+  );
+}
+
+function Panel({ title, action, children, className = "" }: { title: string; action?: React.ReactNode; children: React.ReactNode; className?: string }) {
+  return (
+    <div className={`rounded-2xl bg-white border border-slate-100 shadow-sm p-5 ${className}`}>
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="font-semibold text-slate-800 font-bangla">{title}</h3>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function TodoRow({ href, icon, tone, title, sub, right }: { href: string; icon: string; tone: string; title: string; sub?: string; right?: string }) {
+  return (
+    <Link href={href} className="flex items-center gap-3 p-2.5 -mx-2.5 rounded-xl hover:bg-slate-50 transition-colors">
+      <span className={`w-8 h-8 rounded-lg flex items-center justify-center text-sm ${tone}`}>{icon}</span>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium text-slate-800 truncate font-bangla">{title}</p>
+        {sub && <p className="text-xs text-slate-500 truncate font-bangla">{sub}</p>}
+      </div>
+      {right && <span className="text-sm font-semibold text-slate-700 whitespace-nowrap">{right}</span>}
+    </Link>
+  );
+}
+
+function statusVariant(s?: string): any {
+  return s === "pending" || s === "confirmed" || s === "delivered" || s === "cancelled" ? s : "default";
+}
+
+export default function DashboardClient({ profile, data: d }: { profile: Profile; data: DashboardData }) {
   const admin = isAdmin(profile.role);
+  const hour = new Date(Date.now() + 6 * 3600 * 1000).getUTCHours();
+  const greet = hour < 12 ? "শুভ সকাল" : hour < 17 ? "শুভ দুপুর" : hour < 20 ? "শুভ সন্ধ্যা" : "শুভ রাত্রি";
+  const dateBn = new Date(`${d.today}T00:00:00Z`).toLocaleDateString("bn-BD", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
-  const chartData = [...(monthlyPL || [])].reverse().map((m) => ({
-    name: MONTH_NAMES[String(m.month)] || m.month,
-    Revenue: m.revenue || 0,
-    Purchase: m.purchase_cost || 0,
-    Profit: m.gross_profit || 0,
-  }));
+  const m = d.thisMonth, pm = d.prevMonth;
+  const monthSales = Number(m?.revenue || 0);
+  const monthProfit = Number(m?.gross_profit || 0);
+  const margin = monthSales > 0 ? (monthProfit / monthSales) * 100 : 0;
+  // compare with the same number of days of last month (fair comparison mid-month)
+  const prevPace = pm ? (Number(pm.revenue) / 30) * Math.min(d.monthDay, 30) : 0;
 
-  const getOrderStatusVariant = (status: string) => {
-    switch (status) {
-      case "pending": return "pending";
-      case "confirmed": return "confirmed";
-      case "delivered": return "delivered";
-      case "cancelled": return "cancelled";
-      default: return "default";
-    }
-  };
+  const trend = d.trend.map(r => ({ name: MONTHS_BN[r.month - 1], বিক্রি: Number(r.revenue), লাভ: Number(r.gross_profit), আদায়: Number(r.collected) }));
+  const week = [6, 0, 1, 2, 3, 4, 5].map(i => ({ name: DAYS_BN[i], অর্ডার: d.weekday[i] }));
+  const maxCust = Math.max(1, ...d.topCustomers.map(c => c.total));
+  const maxProd = Math.max(1, ...d.topProducts.map(p => p.total));
+  const catTotal = d.categories.reduce((s, c) => s + c.value, 0);
+  const todoCount = d.outOfStock.length + d.lowStock.length + d.openOrders.length + (admin ? d.oldestDues.length + (d.creditCount ? 1 : 0) + (d.inactiveCount ? 1 : 0) : 0);
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Welcome, {profile.full_name}! Here&apos;s today&apos;s summary.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Link href="/orders/new"
-            className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded-xl hover:bg-blue-700 transition-all active:scale-95 shadow-sm">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-            </svg>
-            New Order
-          </Link>
+      {/* ── Welcome banner ── */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-600 p-6 md:p-7 text-white shadow-lg">
+        <div className="absolute -right-10 -top-16 w-64 h-64 rounded-full bg-white/10" />
+        <div className="absolute right-24 -bottom-20 w-48 h-48 rounded-full bg-white/5" />
+        <div className="relative flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+          <div className="flex items-center gap-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/logo.png" alt="FCF" className="w-14 h-14 rounded-2xl bg-white object-cover shadow-md" />
+            <div>
+              <p className="text-blue-100 text-sm font-bangla">{dateBn}</p>
+              <h1 className="text-2xl md:text-3xl font-bold font-bangla">{greet}, {profile.full_name}</h1>
+              <p className="text-blue-100 text-sm mt-1 font-bangla">
+                আজ {d.todayOrders}টি অর্ডারে বিক্রি {tk(d.todaySales)}
+                {admin && <> · আদায় {tk(d.todayCollection)}</>}
+                {todoCount > 0 && <> · করণীয় {todoCount}টি</>}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link href="/orders/new" className="px-4 py-2.5 bg-white text-blue-700 rounded-xl text-sm font-semibold shadow hover:bg-blue-50 transition font-bangla">+ নতুন অর্ডার</Link>
+            {admin && <Link href="/payments" className="px-4 py-2.5 bg-white/15 hover:bg-white/25 rounded-xl text-sm font-semibold transition font-bangla">পেমেন্ট নিন</Link>}
+            {admin && <Link href="/purchases/new" className="px-4 py-2.5 bg-white/15 hover:bg-white/25 rounded-xl text-sm font-semibold transition font-bangla">মাল কিনুন</Link>}
+            <Link href="/stock" className="px-4 py-2.5 bg-white/15 hover:bg-white/25 rounded-xl text-sm font-semibold transition font-bangla">স্টক</Link>
+          </div>
         </div>
       </div>
 
-      {/* Stat Cards */}
-      <div className={`grid gap-4 ${admin ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" : "grid-cols-1 sm:grid-cols-2"}`}>
-
-        {/* Today Sales */}
-        <div className="stat-card">
-          <div className="flex items-start justify-between">
-            <div className="w-10 h-10 bg-blue-100 rounded-xl flex items-center justify-center">
-              <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-              </svg>
-            </div>
-            <span className="text-xs text-green-600 bg-green-50 px-2 py-0.5 rounded-full font-medium">Today</span>
-          </div>
-          <div className="mt-3">
-            <p className="stat-card-value">{formatCurrency(todaySummary?.today_sales || 0)}</p>
-            <p className="stat-card-label">Today&apos;s Sales</p>
-          </div>
-        </div>
-
-        {/* Today Orders */}
-        <div className="stat-card">
-          <div className="flex items-start justify-between">
-            <div className="w-10 h-10 bg-indigo-100 rounded-xl flex items-center justify-center">
-              <svg className="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-              </svg>
-            </div>
-            <span className="text-xs text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full font-medium">Today</span>
-          </div>
-          <div className="mt-3">
-            <p className="stat-card-value">{todaySummary?.today_orders || 0}</p>
-            <p className="stat-card-label">Today&apos;s Orders</p>
-          </div>
-        </div>
-
-        {/* Total Due - Admin only */}
+      {/* ── KPI cards ── */}
+      <div className={`grid gap-4 grid-cols-1 sm:grid-cols-2 ${admin ? "xl:grid-cols-5" : "xl:grid-cols-3"}`}>
+        <Kpi href="/reports" icon="৳" tone="bg-blue-600" label="আজকের বিক্রি" value={tk(d.todaySales)}
+          foot={<Change now={d.todaySales} before={d.yesterdaySales} label="গতকালের তুলনায়" />} />
+        <Kpi href="/orders" icon="🧾" tone="bg-indigo-500" label="আজকের অর্ডার" value={String(d.todayOrders)}
+          foot={<span className="text-xs text-slate-400 font-bangla">{d.openOrders.length} টি ডেলিভারি বাকি</span>} />
         {admin && (
-          <div className="stat-card border-amber-100">
-            <div className="flex items-start justify-between">
-              <div className="w-10 h-10 bg-amber-100 rounded-xl flex items-center justify-center">
-                <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
+          <Kpi href="/reports" icon="📈" tone="bg-violet-500" label="এই মাসের বিক্রি" value={tk(monthSales)}
+            foot={<Change now={monthSales} before={prevPace} label="গত মাসের একই সময়ের তুলনায়" />} />
+        )}
+        {admin && (
+          <Kpi href="/reports" icon="💹" tone="bg-emerald-500" label="এই মাসের গ্রস লাভ" value={tk(monthProfit)}
+            foot={<span className="text-xs text-slate-500 font-bangla">মার্জিন <b className={margin >= 14 ? "text-emerald-600" : "text-amber-600"}>{margin.toFixed(1)}%</b></span>} />
+        )}
+        {admin ? (
+          <Kpi href="/payments" icon="⏳" tone="bg-amber-500" label="মোট বাকি" value={tk(d.totalDue)}
+            foot={<span className="text-xs text-slate-400 font-bangla">{d.dueCustomerCount} জন কাস্টমার{d.creditTotal > 0 ? ` · অগ্রিম ${tk(d.creditTotal)}` : ""}</span>} />
+        ) : (
+          <Kpi href="/stock" icon="📦" tone="bg-rose-500" label="কম / শেষ স্টক" value={String(d.lowStock.length + d.outOfStock.length)}
+            foot={<span className="text-xs text-slate-400 font-bangla">পণ্য দেখুন</span>} />
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        {/* ── Trend chart ── */}
+        {admin && trend.length > 0 && (
+          <Panel title="বিক্রি, লাভ ও আদায় — শেষ ৬ মাস" className="xl:col-span-2"
+            action={<Link href="/reports" className="text-xs text-blue-600 hover:underline font-bangla">রিপোর্ট →</Link>}>
+            <ResponsiveContainer width="100%" height={260}>
+              <AreaChart data={trend} margin={{ top: 5, right: 8, left: -18, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="gSales" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#2563eb" stopOpacity={0.35} /><stop offset="100%" stopColor="#2563eb" stopOpacity={0} /></linearGradient>
+                  <linearGradient id="gProfit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#10b981" stopOpacity={0.35} /><stop offset="100%" stopColor="#10b981" stopOpacity={0} /></linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+                <XAxis dataKey="name" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: "#94a3b8" }} tickFormatter={kTick} axisLine={false} tickLine={false} />
+                <Tooltip formatter={(v: number) => tk(v)} contentStyle={{ borderRadius: 12, border: "1px solid #e2e8f0", boxShadow: "0 8px 20px rgb(0 0 0 / 0.08)" }} />
+                <Area type="monotone" dataKey="বিক্রি" stroke="#2563eb" strokeWidth={2.5} fill="url(#gSales)" />
+                <Area type="monotone" dataKey="আদায়" stroke="#f59e0b" strokeWidth={2} fill="none" strokeDasharray="5 4" />
+                <Area type="monotone" dataKey="লাভ" stroke="#10b981" strokeWidth={2.5} fill="url(#gProfit)" />
+              </AreaChart>
+            </ResponsiveContainer>
+            <div className="flex gap-4 mt-2 text-xs text-slate-500 font-bangla">
+              <span className="flex items-center gap-1.5"><i className="w-3 h-1 rounded bg-blue-600" />বিক্রি</span>
+              <span className="flex items-center gap-1.5"><i className="w-3 h-1 rounded bg-emerald-500" />গ্রস লাভ</span>
+              <span className="flex items-center gap-1.5"><i className="w-3 h-1 rounded bg-amber-500" />আদায়</span>
+            </div>
+          </Panel>
+        )}
+
+        {/* ── To-do panel ── */}
+        <Panel title="আজকের করণীয়" className={admin && trend.length > 0 ? "" : "xl:col-span-3"}
+          action={todoCount > 0 ? <span className="text-xs px-2 py-0.5 rounded-full bg-rose-50 text-rose-600 font-semibold">{todoCount}</span> : undefined}>
+          {todoCount === 0 ? (
+            <p className="text-sm text-emerald-600 py-6 text-center font-bangla">সব ঠিক আছে — কোনো জরুরি কাজ নেই</p>
+          ) : (
+            <div className="space-y-0.5 max-h-[300px] overflow-y-auto pr-1">
+              {d.outOfStock.map(p => (
+                <TodoRow key={"o" + p.id} href="/stock" icon="⛔" tone="bg-rose-50" title={`${p.name} ${p.subject || ""}`} sub="স্টক শেষ — এখনই কিনুন" right="0" />
+              ))}
+              {d.lowStock.map(p => (
+                <TodoRow key={"l" + p.id} href="/stock" icon="⚠️" tone="bg-amber-50" title={`${p.name} ${p.subject || ""}`} sub={`কম স্টক (সীমা ${p.low_stock_threshold})`} right={String(p.stock_quantity)} />
+              ))}
+              {d.openOrders.map(o => (
+                <TodoRow key={"d" + o.id} href={`/orders/${o.id}`} icon="📦" tone="bg-blue-50" title={`${o.order_number} · ${o.customers?.name || ""}`}
+                  sub={`${getStatusLabel(o.status || "")} · ${daysAgo(o.created_at, d.today)} দিন আগের — ডেলিভারি দিন`} right={tk(Number(o.total_amount))} />
+              ))}
+              {admin && d.oldestDues.map(o => (
+                <TodoRow key={"u" + o.id} href={`/orders/${o.id}`} icon="💰" tone="bg-orange-50" title={`${o.customers?.name || ""} · ${o.order_number}`}
+                  sub={`${daysAgo(o.created_at, d.today)} দিনের পুরনো বাকি`} right={tk(Number(o.due_amount))} />
+              ))}
+              {admin && d.creditCount > 0 && (
+                <TodoRow href="/payments" icon="💳" tone="bg-violet-50" title={`${d.creditCount} জনের অগ্রিম টাকা বাকিতে জমা হয়নি`} sub="Payments পেজে দেখে জমা বা বাতিল করুন" right={tk(d.creditTotal)} />
+              )}
+              {admin && d.inactiveCount > 0 && (
+                <TodoRow href="/customers" icon="📞" tone="bg-emerald-50" title={`${d.inactiveCount} জন কাস্টমার ৪৫+ দিন অর্ডার দেননি`}
+                  sub={d.inactiveCustomers.slice(0, 3).map(c => c.name.trim()).join(", ")} />
+              )}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {admin && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* ── Top customers ── */}
+          <Panel title="এই মাসের সেরা কাস্টমার">
+            <div className="space-y-3">
+              {d.topCustomers.length === 0 && <p className="text-sm text-slate-400 font-bangla">এখনো বিক্রি নেই</p>}
+              {d.topCustomers.map((c, i) => (
+                <div key={i}>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span className="font-medium text-slate-700 truncate font-bangla">{i + 1}. {c.name}</span>
+                    <span className="font-semibold text-slate-800">{tk(c.total)}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500" style={{ width: `${(c.total / maxCust) * 100}%` }} /></div>
+                </div>
+              ))}
+            </div>
+          </Panel>
+
+          {/* ── Top products ── */}
+          <Panel title="এই মাসের সেরা পণ্য">
+            <div className="space-y-3">
+              {d.topProducts.length === 0 && <p className="text-sm text-slate-400 font-bangla">এখনো বিক্রি নেই</p>}
+              {d.topProducts.map((p, i) => (
+                <div key={i}>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span className="font-medium text-slate-700 truncate">{i + 1}. {p.name} <span className="text-xs text-slate-400">({p.qty})</span></span>
+                    <span className="font-semibold text-slate-800">{tk(p.total)}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500" style={{ width: `${(p.total / maxProd) * 100}%` }} /></div>
+                </div>
+              ))}
+            </div>
+          </Panel>
+
+          {/* ── Category donut ── */}
+          <Panel title="পণ্যের ধরন অনুযায়ী বিক্রি (এই মাস)">
+            {catTotal === 0 ? <p className="text-sm text-slate-400 font-bangla">এখনো বিক্রি নেই</p> : (
+              <div className="flex items-center gap-4">
+                <div className="w-36 h-36 shrink-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie data={d.categories} dataKey="value" nameKey="name" innerRadius={42} outerRadius={66} paddingAngle={2} stroke="none">
+                        {d.categories.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
+                      </Pie>
+                      <Tooltip formatter={(v: number) => tk(v)} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="space-y-2 text-sm flex-1 min-w-0">
+                  {d.categories.map((c, i) => (
+                    <div key={c.name} className="flex items-center gap-2">
+                      <i className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />
+                      <span className="text-slate-600 truncate font-bangla flex-1">{c.name}</span>
+                      <span className="font-semibold text-slate-800">{((c.value / catTotal) * 100).toFixed(0)}%</span>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <span className="text-xs text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full font-medium">Total</span>
-            </div>
-            <div className="mt-3">
-              <p className="stat-card-value text-amber-700">{formatCurrency(totalDue)}</p>
-              <p className="stat-card-label">Total Outstanding Due</p>
-            </div>
-          </div>
-        )}
-
-        {/* Low Stock */}
-        <div className="stat-card border-red-100">
-          <div className="flex items-start justify-between">
-            <div className="w-10 h-10 bg-red-100 rounded-xl flex items-center justify-center">
-              <svg className="w-5 h-5 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-              </svg>
-            </div>
-            {lowStockItems.length > 0 && (
-              <span className="text-xs text-red-600 bg-red-50 px-2 py-0.5 rounded-full font-semibold">{lowStockItems.length}</span>
             )}
-          </div>
-          <div className="mt-3">
-            <p className="stat-card-value text-red-600">{lowStockItems.length}</p>
-            <p className="stat-card-label">Low Stock Products</p>
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Actions */}
-      <div className="flex flex-wrap gap-3">
-        <Link href="/orders/new" className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-sm font-medium transition-colors">
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-          </svg>
-          New Order
-        </Link>
-        {admin && (
-          <Link href="/purchases/new" className="inline-flex items-center gap-2 px-4 py-2.5 bg-green-50 hover:bg-green-100 text-green-700 rounded-xl text-sm font-medium transition-colors">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
-            </svg>
-            New Purchase
-          </Link>
-        )}
-        <Link href="/stock" className="inline-flex items-center gap-2 px-4 py-2.5 bg-purple-50 hover:bg-purple-100 text-purple-700 rounded-xl text-sm font-medium transition-colors">
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-          </svg>
-          View Stock
-        </Link>
-      </div>
-
-      {/* Charts — Admin only */}
-      {admin && chartData.length > 0 && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-          <div className="fcf-card p-5">
-            <h3 className="text-sm font-semibold text-slate-700 mb-4">Revenue vs Purchase Cost (Last 6 Months)</h3>
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={chartData} margin={{ top: 0, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} />
-                <YAxis tick={{ fontSize: 11, fill: "#64748b" }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-                <Tooltip formatter={(value: number) => [formatCurrency(value), ""]}
-                  contentStyle={{ borderRadius: "8px", border: "1px solid #e2e8f0", boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1)" }} />
-                <Legend wrapperStyle={{ fontSize: "12px" }} />
-                <Bar dataKey="Revenue" fill="#1A56DB" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Purchase" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Profit" fill="#16A34A" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-
-          <div className="fcf-card p-5">
-            <h3 className="text-sm font-semibold text-slate-700 mb-4">Monthly Profit Trend</h3>
-            <ResponsiveContainer width="100%" height={220}>
-              <LineChart data={chartData} margin={{ top: 0, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} />
-                <YAxis tick={{ fontSize: 11, fill: "#64748b" }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-                <Tooltip formatter={(value: number) => [formatCurrency(value), ""]}
-                  contentStyle={{ borderRadius: "8px", border: "1px solid #e2e8f0" }} />
-                <Legend wrapperStyle={{ fontSize: "12px" }} />
-                <Line type="monotone" dataKey="Profit" stroke="#16A34A" strokeWidth={2.5} dot={{ fill: "#16A34A", r: 4 }} />
-                <Line type="monotone" dataKey="Revenue" stroke="#1A56DB" strokeWidth={2} dot={{ fill: "#1A56DB", r: 3 }} strokeDasharray="4 2" />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          </Panel>
         </div>
       )}
 
-      {/* Tables */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        {/* ── Recent orders ── */}
+        <Panel title="সাম্প্রতিক অর্ডার" className="xl:col-span-2"
+          action={<Link href="/orders" className="text-xs text-blue-600 hover:underline font-bangla">সব অর্ডার →</Link>}>
+          <div className="divide-y divide-slate-100">
+            {d.recentOrders.map(o => (
+              <Link key={o.id} href={`/orders/${o.id}`} className="flex items-center gap-3 py-3 hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors">
+                <div className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-sm font-bold text-slate-600 font-bangla">{(o.customers?.name || "?").trim().charAt(0)}</div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-slate-800 truncate font-bangla">{o.customers?.name || "—"}</p>
+                  <p className="text-xs text-slate-400">{o.order_number} · {daysAgo(o.created_at, d.today) === 0 ? "আজ" : `${daysAgo(o.created_at, d.today)} দিন আগে`}</p>
+                </div>
+                <Badge variant={statusVariant(o.status)}><span className="font-bangla">{getStatusLabel(o.status || "")}</span></Badge>
+                <div className="text-right w-24">
+                  <p className="text-sm font-semibold text-slate-800">{tk(Number(o.total_amount))}</p>
+                  {Number(o.due_amount) > 0 && <p className="text-xs text-rose-500">বাকি {tk(Number(o.due_amount))}</p>}
+                </div>
+              </Link>
+            ))}
+          </div>
+        </Panel>
 
-        {/* Recent Orders */}
-        <div className="fcf-card">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-            <h3 className="font-semibold text-slate-800">Recent Orders</h3>
-            <Link href="/orders" className="text-xs text-blue-600 hover:text-blue-800 transition-colors">View all →</Link>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="fcf-table">
-              <thead>
-                <tr>
-                  <th>Order No.</th>
-                  <th>Customer</th>
-                  <th>Total</th>
-                  <th>Status</th>
-                  <th>Date</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentOrders.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="text-center text-slate-400 py-8">No orders yet</td>
-                  </tr>
-                ) : recentOrders.map((order) => (
-                  <tr key={order.id}>
-                    <td>
-                      <Link href={`/orders/${order.id}`} className="text-blue-600 hover:underline font-medium text-xs">
-                        {order.order_number}
-                      </Link>
-                    </td>
-                    <td className="text-xs">{order.customers?.name || "—"}</td>
-                    <td className="font-medium text-xs">{formatCurrency(order.total_amount)}</td>
-                    <td>
-                      <Badge variant={getOrderStatusVariant(order.status) as any}>
-                        {getStatusLabel(order.status)}
-                      </Badge>
-                    </td>
-                    <td className="text-slate-500 text-xs">{formatDate(order.created_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Low Stock Alert */}
-        <div className="fcf-card">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-            <h3 className="font-semibold text-slate-800">Low Stock Alert</h3>
-            <Link href="/stock" className="text-xs text-blue-600 hover:text-blue-800 transition-colors">View stock →</Link>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="fcf-table">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>Subject</th>
-                  <th>Stock</th>
-                  <th>Unit</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lowStockItems.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} className="text-center text-green-600 py-8">
-                      ✓ All products have sufficient stock
-                    </td>
-                  </tr>
-                ) : lowStockItems.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <div>
-                        <p className="font-medium text-xs">{item.name}</p>
-                        <p className="text-slate-400 text-xs">{item.product_code}</p>
-                      </div>
-                    </td>
-                    <td className="text-xs">{item.subject || "—"}</td>
-                    <td>
-                      <span className={`font-bold text-sm ${item.stock_quantity <= 0 ? "text-red-600" : "text-amber-600"}`}>
-                        {item.stock_quantity}
-                      </span>
-                      <span className="text-slate-400 text-xs ml-1">/ {item.low_stock_threshold}</span>
-                    </td>
-                    <td className="text-xs text-slate-500">{item.unit}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        {/* ── Weekday chart ── */}
+        <Panel title="কোন দিনে বেশি অর্ডার (শেষ ৯০ দিন)">
+          <ResponsiveContainer width="100%" height={230}>
+            <BarChart data={week} margin={{ top: 5, right: 0, left: -28, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+              <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} allowDecimals={false} />
+              <Tooltip cursor={{ fill: "#f8fafc" }} contentStyle={{ borderRadius: 12, border: "1px solid #e2e8f0" }} />
+              <Bar dataKey="অর্ডার" radius={[6, 6, 0, 0]}>
+                {week.map((w, i) => <Cell key={i} fill={w.অর্ডার === Math.max(...week.map(x => x.অর্ডার)) ? "#f97316" : "#93c5fd"} />)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+          <p className="text-xs text-slate-400 mt-1 font-bangla">কমলা = সবচেয়ে ব্যস্ত দিন — এই দিনে স্টক ও ডেলিভারি প্রস্তুত রাখুন</p>
+        </Panel>
       </div>
     </div>
   );
