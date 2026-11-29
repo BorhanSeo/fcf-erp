@@ -1004,6 +1004,36 @@ DO $$ BEGIN
 EXCEPTION WHEN undefined_object THEN NULL; END $$;
 
 -- ------------------------------------------------------------
+-- 8b. Dashboard views: Bangladesh dates, money from the payment ledger, sale-time cost
+-- ------------------------------------------------------------
+DROP VIEW IF EXISTS vw_today_summary;
+CREATE VIEW vw_today_summary WITH (security_invoker = true) AS
+SELECT
+  COALESCE((SELECT SUM(total_amount) FROM orders WHERE status <> 'cancelled' AND (created_at AT TIME ZONE 'Asia/Dhaka')::date = fcf_today()), 0) AS today_sales,
+  (SELECT COUNT(*) FROM orders WHERE status <> 'cancelled' AND (created_at AT TIME ZONE 'Asia/Dhaka')::date = fcf_today()) AS today_orders,
+  COALESCE((SELECT SUM(CASE WHEN kind = 'refund' THEN -amount ELSE amount END) FROM payments WHERE status = 'active' AND payment_date = fcf_today()), 0) AS today_collection,
+  COALESCE((SELECT SUM(due_amount) FROM orders WHERE status <> 'cancelled' AND (created_at AT TIME ZONE 'Asia/Dhaka')::date = fcf_today()), 0) AS today_due_added;
+
+DROP VIEW IF EXISTS vw_monthly_pl;
+CREATE VIEW vw_monthly_pl WITH (security_invoker = true) AS
+WITH s AS (
+  SELECT EXTRACT(YEAR FROM (o.created_at AT TIME ZONE 'Asia/Dhaka'))::int AS year,
+         EXTRACT(MONTH FROM (o.created_at AT TIME ZONE 'Asia/Dhaka'))::int AS month,
+         SUM(o.total_amount) AS revenue, COUNT(*) AS order_count,
+         SUM((SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.cost_price, 0)), 0) FROM order_items oi WHERE oi.order_id = o.id)) AS purchase_cost
+  FROM orders o WHERE o.status <> 'cancelled' GROUP BY 1, 2
+), c AS (
+  SELECT EXTRACT(YEAR FROM payment_date)::int AS year, EXTRACT(MONTH FROM payment_date)::int AS month,
+         SUM(CASE WHEN kind = 'refund' THEN -amount ELSE amount END) AS collected
+  FROM payments WHERE status = 'active' GROUP BY 1, 2
+)
+SELECT COALESCE(s.year, c.year) AS year, COALESCE(s.month, c.month) AS month,
+       COALESCE(s.revenue, 0) AS revenue, COALESCE(s.purchase_cost, 0) AS purchase_cost,
+       COALESCE(s.revenue, 0) - COALESCE(s.purchase_cost, 0) AS gross_profit,
+       COALESCE(c.collected, 0) AS collected, COALESCE(s.order_count, 0) AS order_count
+FROM s FULL JOIN c ON c.year = s.year AND c.month = s.month;
+
+-- ------------------------------------------------------------
 -- 9. Recompute derived columns once and VERIFY nothing changed
 -- ------------------------------------------------------------
 UPDATE orders SET updated_at = updated_at;           -- runs fcf_order_before_update on every order
