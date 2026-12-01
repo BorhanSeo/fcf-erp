@@ -12,10 +12,10 @@ const env = Object.fromEntries(
 
 const TABLES = [
   "profiles", "product_categories", "products", "customers", "suppliers",
-  "orders", "order_items", "invoices", "payments",
-  "purchases", "purchase_items", "supplier_payments",
+  "orders", "order_items", "invoices", "payments", "payment_allocations",
+  "purchases", "purchase_items", "supplier_payments", "supplier_payment_allocations",
   "stock_movements", "expenses", "settings",
-  "notification_templates", "notification_logs",
+  "notification_templates", "notification_logs", "doc_counters", "audit_log",
 ];
 
 const KEY = env.SUPABASE_SERVICE_ROLE_KEY;
